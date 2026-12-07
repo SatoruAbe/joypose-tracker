@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+calibration.npz
+settings.json
+recordings/
+models/switch.glb
+hand_landmarker.task
+d-search.txt
+d-candidates.txt
