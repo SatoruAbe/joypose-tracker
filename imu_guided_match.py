@@ -18,13 +18,14 @@ from tracker.motion_gate import MotionGate
 from tracker.feature_edges import (load_features, edge_distance_map,
                                    edge_distance_in_roi, feature_residuals,
                                    projected_boundaries)
-from tracker.color_constraint import purple_candidates, color_search_roi
+from tracker.color_constraint import (purple_candidates, color_search_roi,
+                                      align_pose_xy_to_color, color_support)
 from tracker.shaded_render import load_shaded_mesh
 from tracker.shaded_match import refine_translation
 
 
 STEM = Path("recordings/joycon-test-20261207-005722")
-OUTPUT = STEM.with_name(STEM.name + "-shaded-color-roi")
+OUTPUT = STEM.with_name(STEM.name + "-shaded-occlusion")
 POSITION_RADIUS_M = .100
 MAX_ROTATION = np.deg2rad(5)
 MIN_IOU = .50
@@ -40,7 +41,8 @@ def bounded_rotation(parameters):
     return MAX_ROTATION * (np.tanh(length) / length if length else 1) * parameters
 
 
-def fit_contour(contour, vertices, imu_rotation, edge_distance, features, previous=None):
+def fit_contour(contour, vertices, imu_rotation, edge_distance, features,
+                previous=None):
     observed = sample_ring(contour.reshape(-1, 2).astype(float))
     observed_tree = cKDTree(observed)
     x, y, w, h = cv2.boundingRect(contour)
@@ -81,10 +83,33 @@ def fit_contour(contour, vertices, imu_rotation, edge_distance, features, previo
     observed_hull = cv2.convexHull(contour).astype(np.float32)
     intersection = cv2.intersectConvexConvex(projected.astype(np.float32), observed_hull)[0]
     union = cv2.contourArea(projected.astype(np.float32)) + cv2.contourArea(observed_hull) - intersection
-    edge_residual = feature_residuals(edge_distance, features, pose, K, DIST, samples_per_part=12)
+    support = color_support(projected, contour)
+    edge_residual = feature_residuals(edge_distance, features, pose, K, DIST,
+                                     samples_per_part=12)
     edge_score = float(np.mean(edge_residual))
-    return (pose, projected, intersection / max(union, 1),
+    return (pose, projected, intersection / max(union, 1), support,
             np.rad2deg(np.linalg.norm(bounded_rotation(result.x[:3]))), edge_score)
+
+
+def partial_pose_from_color(contour, vertices, imu_rotation, previous):
+    """Keep prior depth and minimally move the CAD to contain visible color."""
+    if previous is None:
+        return None
+    pose = previous.copy()
+    pose[:3] = Rotation.from_matrix(imu_rotation).as_rotvec()
+    projected = outline(vertices, pose)
+    pose, shift_px = align_pose_xy_to_color(pose, projected, contour, K, DIST)
+    projected = outline(vertices, pose)
+    observed_area = max(cv2.contourArea(contour), 1)
+    projected_area = max(cv2.contourArea(projected.astype(np.float32)), 1)
+    visible_fraction = observed_area / projected_area
+    support = color_support(projected, contour)
+    if not (.08 <= visible_fraction <= .7 and support >= .9 and shift_px <= 80):
+        return None
+    hull = cv2.convexHull(contour).astype(np.float32)
+    intersection = cv2.intersectConvexConvex(projected.astype(np.float32), hull)[0]
+    union = projected_area + cv2.contourArea(hull) - intersection
+    return pose, projected, intersection / max(union, 1), support, 0., np.nan
 
 
 def main():
@@ -128,7 +153,7 @@ def main():
     totals = [0, 0]
     with open(str(OUTPUT) + ".csv", "w", newline="") as stream:
         log = csv.writer(stream)
-        log.writerow("frame,time_s,side,status,iou,imu_offset_deg,edge_px,shade_before,shade_after,rx,ry,rz,x,y,z,roi_x,roi_y,roi_w,roi_h".split(","))
+        log.writerow("frame,time_s,side,status,iou,color_support,imu_offset_deg,edge_px,shade_before,shade_after,rx,ry,rz,x,y,z,roi_x,roi_y,roi_w,roi_h".split(","))
         for frame_index, timestamp in enumerate(frame_times):
             ok, frame = capture.read()
             if not ok:
@@ -173,19 +198,29 @@ def main():
                     candidate = fit_contour(contour, MESHES[side],
                                             rotations[side][frame_index], local_edges,
                                             FEATURES[side], previous[side])
-                    rank = candidate[2] - .02 * candidate[4]
-                    old_rank = found[2] - .02 * found[4] if found is not None else -np.inf
+                    rank = candidate[2] - .02 * candidate[5]
+                    old_rank = (found[2] - .02 * found[5]
+                                if found is not None else -np.inf)
                     if candidate[2] >= MIN_IOU and rank > old_rank:
-                        found = (*candidate, contour, roi)
+                        found = (*candidate, contour, roi, False)
+                if found is None and previous[side] is not None:
+                    for contour in contours[:2]:
+                        candidate = partial_pose_from_color(
+                            contour, MESHES[side], rotations[side][frame_index],
+                            previous[side])
+                        if candidate is not None:
+                            found = (*candidate, contour,
+                                     color_search_roi(contour, panel.shape), True)
+                            break
                 if found is None:
                     previous[side] = None
                     recent[side].append(0)
-                    log.writerow([frame_index, timestamp, "LR"[side], "LOST", "", "", "",
-                                  "", "", "", "", "", "", "", "", "", "", "", ""])
+                    log.writerow([frame_index, timestamp, "LR"[side], "LOST",
+                                  *([""] * 16)])
                 else:
-                    pose, projected, iou, offset, edge_score, contour, roi = found
+                    pose, projected, iou, support, offset, edge_score, contour, roi, partial = found
                     shade_before = shade_after = ""
-                    if cv2.Rodrigues(pose[:3])[0][2, 2] < -.65:
+                    if not partial and cv2.Rodrigues(pose[:3])[0][2, 2] < -.65:
                         shift, before, after = refine_translation(
                             panel, SHADED_MESHES[side], pose, K, DIST, roi)
                         shade_before, shade_after = round(before, 3), round(after, 3)
@@ -202,6 +237,7 @@ def main():
                             candidate_iou = intersection / max(area, 1)
                             if candidate_iou >= iou-.03:
                                 pose, projected, iou = candidate_pose, candidate_outline, candidate_iou
+                                support = color_support(projected, contour)
                     previous[side] = pose
                     x, y, w, h = cv2.boundingRect(contour)
                     gates[side].update(timestamp, (x + w/2, y + h/2))
@@ -210,18 +246,23 @@ def main():
                     x0, y0, rw, rh = roi
                     cv2.rectangle(panel, (x0, y0), (x0+rw, y0+rh),
                                   (255, 0, 255) if side == 0 else (0, 200, 255), 1)
-                    cv2.polylines(panel, [projected.astype(np.int32)], True, (255, 255, 0), 2)
-                    for _, boundary, _ in projected_boundaries(FEATURES[side], pose, K, DIST, 12):
-                        cv2.polylines(panel, [boundary.astype(np.int32)], True, (50, 220, 50), 1)
-                    axes = cv2.projectPoints(np.vstack((np.zeros(3), np.eye(3)*.035)),
-                                             pose[:3], pose[3:], K, DIST)[0].reshape(-1, 2).astype(int)
-                    for endpoint, color in zip(axes[1:], ((0, 0, 255), (0, 255, 0), (255, 80, 0))):
-                        cv2.arrowedLine(panel, axes[0], endpoint, color, 3)
-                    log.writerow([frame_index, timestamp, "LR"[side], "FIT",
-                                  round(iou, 3), round(offset, 3), round(edge_score, 3),
+                    cv2.polylines(panel, [projected.astype(np.int32)], True,
+                                  (0, 165, 255) if partial else (255, 255, 0), 2)
+                    if not partial:
+                        for _, boundary, _ in projected_boundaries(FEATURES[side], pose, K, DIST, 12):
+                            cv2.polylines(panel, [boundary.astype(np.int32)], True, (50, 220, 50), 1)
+                        axes = cv2.projectPoints(np.vstack((np.zeros(3), np.eye(3)*.035)),
+                                                 pose[:3], pose[3:], K, DIST)[0].reshape(-1, 2).astype(int)
+                        for endpoint, color in zip(axes[1:], ((0, 0, 255), (0, 255, 0), (255, 80, 0))):
+                            cv2.arrowedLine(panel, axes[0], endpoint, color, 3)
+                    log.writerow([frame_index, timestamp, "LR"[side],
+                                  "PARTIAL" if partial else "FIT",
+                                  round(iou, 3), round(support, 3), round(offset, 3),
+                                  round(edge_score, 3) if not partial else "",
                                   shade_before, shade_after, *pose, *roi])
                 rate = sum(recent[side]) / len(recent[side])
-                label = f'{"LR"[side]} {"FIT" if found else "LOST"}  1s {rate:.0%}  total {totals[side]/(frame_index+1):.0%}'
+                state = ("PARTIAL" if found[-1] else "FIT") if found else "LOST"
+                label = f'{"LR"[side]} {state}  1s {rate:.0%}  total {totals[side]/(frame_index+1):.0%}'
                 cv2.putText(panel, label, (width-455, 45+side*40),
                             cv2.FONT_HERSHEY_SIMPLEX, .65, (255, 255, 255), 2)
             writer.write(panel)

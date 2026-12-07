@@ -12,12 +12,12 @@ from tracker.imu_orientation import (acceleration_at_frames, orientation_at_fram
                                      cad_front_anchor, FRONT_CAD_FRAME_CHANGE)
 from tracker.translation_filter import TranslationFilter
 from tracker.color_constraint import (purple_region, align_pose_xy_to_color,
-                                      box_center, projection_fits_color)
+                                      box_center, projection_contains_color)
 
 
 STEM = Path("recordings/joycon-test-20261207-005722")
-INPUT = STEM.with_name(STEM.name + "-shaded-color-roi.csv")
-OUTPUT = STEM.with_name(STEM.name + "-shaded-color-roi-fused")
+INPUT = STEM.with_name(STEM.name + "-shaded-occlusion.csv")
+OUTPUT = STEM.with_name(STEM.name + "-shaded-occlusion-fused")
 POSITION_RADIUS_M = .100
 DEPTH_INNOVATION_M = .025
 
@@ -55,19 +55,19 @@ def main():
     last_purple_center = None
     counts = {side: {status: 0 for status in ("VISION", "XY_ONLY", "REINIT_2D",
                                           "PRED", "LOST", "COLOR_2D",
-                                          "COLOR_UNCERTAIN")} for side in "LR"}
+                                          "COLOR_UNCERTAIN", "OCCLUDED")} for side in "LR"}
     with open(str(OUTPUT) + ".csv", "w", newline="") as stream:
         log = csv.writer(stream)
         log.writerow(["frame", "time_s", "side", "status", "roi_radius_mm",
                       "x", "y", "z", "raw_x", "raw_y", "raw_z",
-                      "color_center_error_px", "color_center_after_px",
-                      "model_within_color"])
+                      "color_containment_shift_px", "center_offset_after_px",
+                      "color_inside_model", "visible_area_ratio"])
         for index, time_s in enumerate(times):
             ok, frame = capture.read()
             if not ok:
                 raise RuntimeError(f"Video ended at frame {index}")
             panel = cv2.LUT(frame, np.uint8(255*5*np.arange(256.)/(255+4*np.arange(256.))))
-            cv2.putText(panel, "IMU 5 deg / XY 100 mm / Z 25 mm / purple color constraint",
+            cv2.putText(panel, "IMU 5 deg / XY 100 mm / Z 25 mm / color inside CAD",
                         (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .7, (255, 255, 255), 2)
             for side_index, letter in enumerate("LR"):
                 row = rows[(index, letter)]
@@ -95,6 +95,7 @@ def main():
                 color_error = ""
                 color_error_after = ""
                 within_color = ""
+                visible_area_ratio = ""
                 projected = None
                 if side_index == 0 and color_contour is not None and filters[0].position is not None:
                     last_purple_center = box_center(color_contour)
@@ -106,10 +107,13 @@ def main():
                         pose, projected, color_contour, K, DIST)
                     position = filters[0].correct_xy_from_color(time_s, pose[3:5])
                     projected = outline(MESHES[0], np.r_[rvec, position])
-                    within_color = projection_fits_color(projected, color_contour)
+                    within_color = projection_contains_color(projected, color_contour)
+                    visible_area_ratio = (cv2.contourArea(color_contour) /
+                                          max(cv2.contourArea(projected.astype(np.float32)), 1))
                     depth_reverted = False
-                    if not within_color and visual_status == "VISION" and previous_depth is not None:
-                        # A color/model size conflict cannot validate a new Z.
+                    if ((not within_color or visible_area_ratio < .55) and
+                            visual_status == "VISION" and previous_depth is not None):
+                        # Partial visibility cannot validate a new depth.
                         filters[0].position[2] = previous_depth
                         filters[0].velocity[2] = 0
                         position = filters[0].position.copy()
@@ -118,12 +122,16 @@ def main():
                             np.r_[rvec, position], projected, color_contour, K, DIST)
                         position = filters[0].correct_xy_from_color(time_s, pose[3:5])
                         projected = outline(MESHES[0], np.r_[rvec, position])
-                        within_color = projection_fits_color(projected, color_contour)
+                        within_color = projection_contains_color(projected, color_contour)
+                        visible_area_ratio = (cv2.contourArea(color_contour) /
+                                              max(cv2.contourArea(projected.astype(np.float32)), 1))
                         depth_reverted = True
                     color_error_after = float(np.linalg.norm(
                         box_center(projected) - box_center(color_contour)))
                     if not within_color or visual_status in ("PRED", "LOST", "REINIT_2D"):
                         status = "COLOR_2D"
+                    elif visible_area_ratio < .55:
+                        status = "OCCLUDED"
                     elif depth_reverted:
                         status = "XY_ONLY"
                     cv2.drawContours(panel, [color_contour], -1, (255, 0, 255), 2)
@@ -134,7 +142,8 @@ def main():
                 log.writerow([index, time_s, letter, status,
                               round(float(radius_mm), 1) if radius_mm is not None else "",
                               *(position if position is not None else ["", "", ""]),
-                              *raw_values, color_error, color_error_after, within_color])
+                              *raw_values, color_error, color_error_after, within_color,
+                              visible_area_ratio])
                 radius_label = f"ROI {radius_mm:.0f}mm" if radius_mm is not None else "ROI full"
                 depth_label = (f"Z {position[2]:.2f}m / raw {raw[2]:.2f}m"
                                if position is not None and raw is not None else
@@ -145,10 +154,14 @@ def main():
                 if position is None:
                     continue
                 if side_index == 0 and status in ("COLOR_2D", "COLOR_UNCERTAIN"):
-                    # A colored region gives a 2D position, not a valid 3D outline.
+                    # Visible color gives only 2D evidence when containment fails.
                     continue
                 if projected is None:
                     projected = outline(MESHES[side_index], np.r_[rvec, position])
+                if side_index == 0 and status == "OCCLUDED":
+                    cv2.polylines(panel, [projected.astype(np.int32)], True,
+                                  (0, 165, 255), 2)
+                    continue
                 color = (255, 255, 0) if status == "VISION" else (0, 165, 255)
                 cv2.polylines(panel, [projected.astype(np.int32)], True, color, 2)
                 axes = cv2.projectPoints(np.vstack((np.zeros(3), np.eye(3)*.035)),

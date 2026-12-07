@@ -2,8 +2,8 @@ import cv2
 import numpy as np
 
 from tracker.color_constraint import (purple_region, align_pose_xy_to_color,
-                                      projection_fits_color, purple_mask,
-                                      color_search_roi)
+                                      projection_contains_color, color_outside_distances,
+                                      purple_mask, color_search_roi)
 from tracker.translation_filter import TranslationFilter
 
 
@@ -48,7 +48,7 @@ def test_purple_region_prefers_nearby_controller_over_larger_background():
                          max_distance_px=100) is None
 
 
-def test_color_alignment_changes_xy_only_and_rejects_oversize_outline():
+def test_color_alignment_moves_only_until_model_contains_color():
     model = np.array([[100, 80], [140, 80], [140, 120], [100, 120]], np.float32)
     color = np.array([[120, 80], [160, 80], [160, 120], [120, 120]], np.int32)
     camera = np.array([[1000, 0, 100], [0, 1000, 100], [0, 0, 1]], float)
@@ -57,9 +57,21 @@ def test_color_alignment_changes_xy_only_and_rejects_oversize_outline():
     assert np.isclose(before, 20)
     assert np.isclose(pose[3], .014)
     assert np.isclose(pose[5], .7)
-    assert projection_fits_color(color.astype(np.float32), color)
+    assert projection_contains_color(color.astype(np.float32), color)
     oversized = np.array([[85, 50], [195, 50], [195, 150], [85, 150]], np.float32)
-    assert not projection_fits_color(oversized, color)
+    assert projection_contains_color(oversized, color)
+    unchanged, shift = align_pose_xy_to_color([0, 0, 0, 0, 0, .7],
+                                               oversized, color, camera, np.zeros(5))
+    assert shift == 0 and np.allclose(unchanged[3:], [0, 0, .7])
+    too_small = np.array([[130, 90], [145, 90], [145, 105], [130, 105]], np.float32)
+    assert not projection_contains_color(too_small, color)
+
+
+def test_color_outside_distance_respects_model_polygon():
+    model = np.array([[0, 0], [20, 0], [20, 20], [0, 20]], np.float32)
+    distances = color_outside_distances(model, [[10, 10], [24, 10]])
+    assert np.isclose(distances[0], 0)
+    assert np.isclose(distances[1], 4)
 
 
 def test_color_update_preserves_depth_and_reanchors_prediction():

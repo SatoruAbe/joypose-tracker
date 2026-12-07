@@ -60,25 +60,54 @@ def box_center(contour):
 
 
 def align_pose_xy_to_color(pose, projected, color_contour, camera_matrix, distortion):
-    """Shift camera X/Y until the CAD bounding-box center matches the color box.
+    """Move the model only enough to cover the observed color box.
 
-    Z and orientation are held fixed. This produces an image-plane correction,
-    not a new 3D depth measurement.
+    A partly occluded color patch can lie anywhere inside the full controller.
+    Its center must not be treated as the controller center. Z and orientation
+    are held fixed, so this is only an image-plane correction.
     """
     pose = np.asarray(pose, dtype=float).copy()
+    mx, my, mw, mh = cv2.boundingRect(projected.astype(np.float32))
+    cx, cy, cw, ch = cv2.boundingRect(color_contour)
+    shift = []
+    for model_start, model_size, color_start, color_size in (
+            (mx, mw, cx, cw), (my, mh, cy, ch)):
+        if model_size < color_size:
+            shift.append(0.)
+            continue
+        low = color_start + color_size - model_start - model_size
+        high = color_start - model_start
+        shift.append(float(np.clip(0, low, high)))
+    shift = np.asarray(shift)
     model_center = box_center(projected)
-    color_center = box_center(color_contour)
-    pair = np.stack((model_center, color_center)).reshape(2, 1, 2)
+    target_center = model_center + shift
+    pair = np.stack((model_center, target_center)).reshape(2, 1, 2)
     rays = cv2.undistortPoints(pair, camera_matrix, distortion).reshape(2, 2)
     pose[3:5] += (rays[1] - rays[0]) * pose[5]
-    return pose, float(np.linalg.norm(color_center - model_center))
+    return pose, float(np.linalg.norm(shift))
 
 
-def projection_fits_color(projected, color_contour):
-    """Reject a CAD outline that extends far beyond the observed color region."""
-    _, _, model_w, model_h = cv2.boundingRect(projected.astype(np.float32))
-    _, _, color_w, color_h = cv2.boundingRect(color_contour)
-    center_error = np.linalg.norm(box_center(projected) - box_center(color_contour))
-    return (model_w <= 1.25 * color_w + 8 and
-            model_h <= 1.25 * color_h + 8 and
-            center_error <= max(8, .1 * max(color_w, color_h)))
+def color_outside_distances(projected, color_points):
+    """Distance of color points outside the projected convex CAD silhouette."""
+    polygon = np.asarray(projected, dtype=float).reshape(-1, 2)
+    points = np.asarray(color_points, dtype=float).reshape(-1, 2)
+    if len(polygon) < 3:
+        return np.full(len(points), np.inf)
+    edges = np.roll(polygon, -1, axis=0) - polygon
+    offset = points[:, None, :] - polygon[None, :, :]
+    cross = edges[None, :, 0] * offset[:, :, 1] - edges[None, :, 1] * offset[:, :, 0]
+    sign = np.sign(cv2.contourArea(polygon.astype(np.float32), oriented=True))
+    signed = sign * cross / np.maximum(np.linalg.norm(edges, axis=1), 1e-9)
+    return np.maximum(0, -signed.min(axis=1))
+
+
+def color_support(projected, color_contour, margin_px=12):
+    """Fraction of the visible color contour covered by projected CAD."""
+    return float(np.mean(color_outside_distances(
+        projected, color_contour.reshape(-1, 2)) <= margin_px))
+
+
+def projection_contains_color(projected, color_contour, margin_px=12,
+                              min_fraction=.8):
+    """Accept when the model contains nearly all visible colored pixels."""
+    return color_support(projected, color_contour, margin_px) >= min_fraction
