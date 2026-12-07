@@ -44,42 +44,53 @@ def prepare_imu(times, stem=STEM):
     anchor_path = stem.with_name(stem.name + "-optical-only.csv")
     if not anchor_path.exists():
         raise FileNotFoundError(
-            f"First-frame optical anchor missing: {anchor_path}. "
-            f"Run optical_only.py --recording-stem {stem} --max-frames 1")
+            f"Optical anchor missing: {anchor_path}. "
+            f"Run optical_only.py --recording-stem {stem} --auto-anchor --max-frames 1")
     with anchor_path.open(newline="") as stream:
         anchors = {(int(r["frame"]), r["side"]): r for r in csv.DictReader(stream)}
+    common_frames = sorted({frame for frame, side in anchors if side == 'L'
+                            and (frame, 'R') in anchors
+                            and anchors[frame, 'L']['status'] == 'FIT'
+                            and anchors[frame, 'R']['status'] == 'FIT'})
+    if not common_frames:
+        raise ValueError(f"No paired optical pose in {anchor_path}")
+    anchor_frame = common_frames[0]
+    if anchor_frame >= len(times):
+        raise ValueError(f"Anchor frame {anchor_frame} is outside selected frames")
     rotations, accelerations, initial_poses = [], [], []
     for side, letter in (("left", "L"), ("right", "R")):
-        anchor = anchors.get((0, letter))
-        if anchor is None or anchor["status"] != "FIT":
-            raise ValueError(f"No first-frame optical pose for {letter} in {anchor_path}")
+        anchor = anchors[anchor_frame, letter]
         initial_poses.append(np.array([float(anchor[k]) for k in
                                        ("rx", "ry", "rz", "x", "y", "z")]))
         initial = cad_front_anchor(Rotation.from_rotvec(
             [float(anchor[k]) for k in ("rx", "ry", "rz")]).as_matrix())
         rotation = orientation_at_frames(str(stem) + ".imu.csv", times, side,
-                                         initial, body_frame_rotation=FRONT_CAD_FRAME_CHANGE)
+                                         initial, anchor_frame=anchor_frame,
+                                         body_frame_rotation=FRONT_CAD_FRAME_CHANGE)
         rotations.append(rotation)
         accelerations.append(acceleration_at_frames(str(stem) + ".imu.csv", times,
                                                     side, rotation,
-                                                    body_frame_rotation=FRONT_CAD_FRAME_CHANGE))
-    return rotations, accelerations, initial_poses
+                                                    body_frame_rotation=FRONT_CAD_FRAME_CHANGE,
+                                                    gravity_frame=anchor_frame))
+    return rotations, accelerations, initial_poses, anchor_frame
 
 
 def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                 initial_poses, vision_every_n, smooth_positions,
-                max_smoothing_lag_mm, fusion, adaptive_color, match_mode):
+                max_smoothing_lag_mm, fusion, adaptive_color, match_mode,
+                anchor_frame, anchor_time):
     filters = [TranslationFilter(min_radius_m=.1, max_radius_m=.1,
                                  max_depth_innovation_m=.025,
                                  center_accel_scale=.3,
                                  continuous_output=True) for _ in range(2)]
     anchors = [VisualOrientationAnchor() for _ in range(2)]
-    ekfs = [VisualInertialEKF(pose[3:]) for pose in initial_poses]
+    ekfs = [VisualInertialEKF(pose[3:], time_s=anchor_time)
+            for pose in initial_poses]
     smoothers = [AdaptivePositionSmoother(max_lag_m=max_smoothing_lag_mm/1000)
                  for _ in range(2)]
     previous = [pose.copy() for pose in initial_poses]
     for side in range(2):
-        filters[side].step(float(0.), np.zeros(3), initial_poses[side][3:])
+        filters[side].step(anchor_time, np.zeros(3), initial_poses[side][3:])
     try:
         while not stop.is_set():
             try:
@@ -91,21 +102,29 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
             index, timestamp, frame = item
             started = time.perf_counter()
             panel = cv2.LUT(frame, np.uint8(255*5*np.arange(256.)/(255+4*np.arange(256.))))
-            if match_mode == "two_tone":
-                labels = camera_two_tone(panel)
-                camera_edges = cv2.Canny(labels, 50, 150)
-            else:
-                gray = cv2.cvtColor(panel, cv2.COLOR_BGR2GRAY)
-                camera_edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 35, 95)
-            edge_distance = cv2.distanceTransform(255-camera_edges,
-                                                   cv2.DIST_L2, 3)
+            if index >= anchor_frame:
+                if match_mode == "two_tone":
+                    labels = camera_two_tone(panel)
+                    camera_edges = cv2.Canny(labels, 50, 150)
+                else:
+                    gray = cv2.cvtColor(panel, cv2.COLOR_BGR2GRAY)
+                    camera_edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 35, 95)
+                edge_distance = cv2.distanceTransform(255-camera_edges,
+                                                       cv2.DIST_L2, 3)
             results = []
             for side in range(2):
                 raw_imu = rotations[side][index]
+                if index < anchor_frame:
+                    template_id, roll_deg, view_error = banks[side].nearest(raw_imu, 1)[0]
+                    results.append(("WAIT_ANCHOR", None, None,
+                        Rotation.from_matrix(raw_imu).as_rotvec(), template_id,
+                        roll_deg, None, None, None, view_error, None,
+                        np.full(3, np.nan), None))
+                    continue
                 orientation = anchors[side].predict(raw_imu)
                 candidate = None
                 contours = []
-                if index % vision_every_n == 0:
+                if (index-anchor_frame) % vision_every_n == 0:
                     contours = color_candidates(panel, side)
                     if previous[side] is not None:
                         centre = cv2.projectPoints(np.zeros((1, 3)),
@@ -271,7 +290,7 @@ def main():
     times = np.loadtxt(str(stem) + ".frames.csv", delimiter=",", skiprows=1)[:, 1]
     if args.max_frames:
         times = times[:args.max_frames]
-    rotations, accelerations, initial_poses = prepare_imu(times, stem)
+    rotations, accelerations, initial_poses, anchor_frame = prepare_imu(times, stem)
     banks = []
     for side in ("left", "right"):
         banks.append(ColorTemplateBank.load(f"models/{side}_color_templates.npz"))
@@ -306,7 +325,8 @@ def main():
         args=(inputs, outputs, stop, banks, rotations, accelerations,
               initial_poses, args.vision_every_n,
               args.position_smoothing, args.max_smoothing_lag_mm,
-              args.fusion, args.adaptive_color, args.match_mode), daemon=True)
+              args.fusion, args.adaptive_color, args.match_mode,
+              anchor_frame, float(times[anchor_frame])), daemon=True)
     processing_start = time.perf_counter()
     processed_frames = 0
     reader.start()
@@ -339,7 +359,7 @@ def main():
                                                roll_deg, np.r_[rvec, position],
                                                K, DIST,
                                                render_mode=args.match_mode)
-                    if status == "IMU_LOST":
+                    if status == "IMU_LOST" and np.any(mask):
                         panel[mask] = cv2.addWeighted(panel[mask], .35,
                             np.tile(np.array([[60, 60, 255]], np.uint8),
                                     (int(mask.sum()), 1)), .65, 0)
@@ -390,6 +410,8 @@ def main():
         cv2.destroyAllWindows()
     processing_elapsed_s = time.perf_counter()-processing_start
     metrics = {"frames": processed_frames,
+               "anchor_frame": anchor_frame,
+               "anchor_time_s": float(times[anchor_frame]),
                "fusion": args.fusion,
                "adaptive_color": args.adaptive_color,
                "match_mode": args.match_mode,

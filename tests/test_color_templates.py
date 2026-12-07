@@ -3,7 +3,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from tracker.color_template_bank import ColorTemplateBank, build_bank
-from tracker.color_template_match import (fit_color_template, template_affine,
+from tracker.color_template_match import (draw_color_template, fit_color_template, template_affine,
                                           visible_color_fraction)
 from tracker.shaded_render import ShadedMesh, render_shaded
 from tracker.two_tone import template_two_tone
@@ -65,6 +65,12 @@ def test_flat_color_bank_roundtrip_and_synthetic_shift(tmp_path):
                                   match_mode="two_tone")
     assert tone_fit is not None
     assert np.linalg.norm(tone_fit[0][3:5]-[.024, -.01]) < .025
+
+    offscreen = np.zeros((240, 320, 3), np.uint8)
+    invisible = draw_color_template(offscreen, bank, template_id, roll,
+                                     np.array([0, 0, 0, 10, 10, .6]),
+                                     camera, np.zeros(5), render_mode="two_tone")
+    assert not invisible.any()
 
 
 def test_visible_color_fraction_accounts_for_projection_scale():

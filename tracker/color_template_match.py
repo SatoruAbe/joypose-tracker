@@ -189,6 +189,7 @@ def draw_color_template(frame, bank, template_id, roll_deg, pose, camera,
         source = bank.images[template_id]
     image = cv2.warpAffine(source, matrix, (width, height))
     mask = cv2.warpAffine(bank.masks[template_id], matrix, (width, height)) > 0
-    frame[mask] = cv2.addWeighted(frame[mask], 1-opacity,
-                                  image[mask], opacity, 0)
+    if np.any(mask):
+        frame[mask] = cv2.addWeighted(frame[mask], 1-opacity,
+                                      image[mask], opacity, 0)
     return mask

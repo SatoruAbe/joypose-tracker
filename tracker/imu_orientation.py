@@ -1,6 +1,8 @@
 """Offline Joy-Con gyro orientation aligned to camera frame at a visual anchor."""
 
 import csv
+import json
+from pathlib import Path
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -39,7 +41,13 @@ def orientation_at_frames(imu_path, frame_times, side, anchor_rotation, anchor_f
     acceleration = np.asarray([[float(r["a" + axis + "_raw"]) for axis in "xyz"]
                                for r in rows])
     quiet = np.linalg.norm(gyro, axis=1) < 150
-    preroll_quiet = quiet & (times < 0)
+    metadata_path = Path(str(imu_path).removesuffix('.imu.csv') + '.recording.json')
+    if metadata_path.exists():
+        metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
+        calibration_end_s = -float(metadata.get('calibration_completed_before_video_s', 0.))
+    else:
+        calibration_end_s = 0.
+    preroll_quiet = quiet & (times < calibration_end_s)
     bias_window = preroll_quiet if preroll_quiet.sum() > 50 else quiet
     bias = np.median(gyro[bias_window], axis=0) if bias_window.sum() > 50 else np.zeros(3)
     gyro -= bias
@@ -87,7 +95,7 @@ def orientation_at_frames(imu_path, frame_times, side, anchor_rotation, anchor_f
 
 
 def acceleration_at_frames(imu_path, frame_times, side, orientations,
-                           body_frame_rotation=None):
+                           body_frame_rotation=None, gravity_frame=0):
     """Approximate gravity-subtracted acceleration in the camera frame (m/s²)."""
     with open(imu_path, newline="") as stream:
         rows = [r for r in csv.DictReader(stream) if r["side"] == side]
@@ -100,5 +108,5 @@ def acceleration_at_frames(imu_path, frame_times, side, orientations,
         body = body @ np.asarray(body_frame_rotation, float)
     indices = np.searchsorted(times, frame_times).clip(0, len(times) - 1)
     camera = np.einsum("nij,nj->ni", orientations, body[indices]) * (9.80665 / 4096)
-    gravity = np.median(camera[:min(30, len(camera))], axis=0)
+    gravity = np.median(camera[gravity_frame:min(gravity_frame+30, len(camera))], axis=0)
     return camera - gravity

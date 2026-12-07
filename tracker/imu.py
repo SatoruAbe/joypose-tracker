@@ -27,6 +27,7 @@ class Recorder:
         self.stop=threading.Event()
         self.lock=threading.Lock()
         self.reset_time=None
+        self.reset_done_time=None
         self.samples={s:deque(maxlen=12000) for s in JOYCON_PRODUCTS.values()}
         self.workers=[]
         for pid,side in JOYCON_PRODUCTS.items():
@@ -75,8 +76,18 @@ class Recorder:
         when=time.monotonic() if when is None else float(when)
         with self.lock:
             self.reset_time=when
+            self.reset_done_time=None
             for queue in self.samples.values():
                 queue.clear()
+        return when
+
+    def complete_reset(self, when=None):
+        """Mark the end of the stationary bias window, before pose setup."""
+        when=time.monotonic() if when is None else float(when)
+        with self.lock:
+            if self.reset_time is None or when < self.reset_time:
+                raise ValueError('IMU reset has not started')
+            self.reset_done_time=when
         return when
 
     def finish(self,path,times):
@@ -87,6 +98,7 @@ class Recorder:
             return
         with self.lock:
             reset_time=self.reset_time
+            reset_done_time=self.reset_done_time
             samples={side:list(queue) for side,queue in self.samples.items()}
         with path.with_suffix('.frames.csv').open('w',newline='') as f:
             w=csv.writer(f)
@@ -109,5 +121,13 @@ class Recorder:
                                               for row in queue)
                                       for side,queue in samples.items()},
             }
+            if reset_done_time is not None:
+                metadata['calibration_completed_before_video_s'] = round(
+                    times[0]-reset_done_time,6)
+                metadata['calibration_duration_s'] = round(
+                    reset_done_time-reset_time,6)
+                metadata['imu_calibration_samples'] = {
+                    side:sum(reset_time<=row[0]<reset_done_time for row in queue)
+                    for side,queue in samples.items()}
             path.with_suffix('.recording.json').write_text(
                 json.dumps(metadata,indent=2),encoding='utf-8')

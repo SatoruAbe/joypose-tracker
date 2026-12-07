@@ -30,16 +30,21 @@ def test_space_reset_keeps_three_second_imu_preroll(tmp_path, monkeypatch):
     recorder.reset_reference(10.)
     for side in recorder.samples:
         recorder.samples[side].extend(decode(packet, side, 10.515))
-        recorder.samples[side].extend(decode(packet, side, 13.015))
+    recorder.complete_reset(13.)
+    for side in recorder.samples:
+        recorder.samples[side].extend(decode(packet, side, 14.515))
+        recorder.samples[side].extend(decode(packet, side, 16.015))
     path = tmp_path/'new-clip.avi'
-    recorder.finish(path, [13., 13.033])
+    recorder.finish(path, [16., 16.033])
     rows = list(csv.DictReader(path.with_suffix('.imu.csv').open()))
-    assert len(rows) == 12
-    assert min(float(row['estimated_s']) for row in rows) < -2.4
+    assert len(rows) == 18
+    assert min(float(row['estimated_s']) for row in rows) < -5.4
     assert max(float(row['estimated_s']) for row in rows) > 0
     metadata = json.loads(path.with_suffix('.recording.json').read_text())
-    assert metadata['reset_before_video_s'] == 3.
-    assert metadata['imu_preroll_samples'] == {'left': 3, 'right': 3}
+    assert metadata['reset_before_video_s'] == 6.
+    assert metadata['calibration_completed_before_video_s'] == 3.
+    assert metadata['imu_preroll_samples'] == {'left': 6, 'right': 6}
+    assert metadata['imu_calibration_samples'] == {'left': 3, 'right': 3}
 
 
 def test_orientation_prefers_stationary_preroll_for_gyro_bias(tmp_path):
@@ -48,10 +53,14 @@ def test_orientation_prefers_stationary_preroll_for_gyro_bias(tmp_path):
         writer = csv.writer(stream)
         writer.writerow(['estimated_s', 'side', 'ax_raw', 'ay_raw', 'az_raw',
                          'gx_raw', 'gy_raw', 'gz_raw'])
-        for timestamp in np.linspace(-1.2, -.02, 60):
+        for timestamp in np.linspace(-6., -3.02, 60):
             writer.writerow([timestamp, 'left', 4096, 0, 0, 20, 0, 0])
+        for timestamp in np.linspace(-2.99, -.02, 100):
+            writer.writerow([timestamp, 'left', 4096, 0, 0, 100, 0, 0])
         for timestamp in np.linspace(0, 1., 101):
             writer.writerow([timestamp, 'left', 4096, 0, 0, 100, 0, 0])
+    path.with_name('preroll.recording.json').write_text(json.dumps({
+        'calibration_completed_before_video_s': 3.}))
     rotations = orientation_at_frames(path, np.array([0., .5, 1.]),
                                       'left', np.eye(3))
     from scipy.spatial.transform import Rotation

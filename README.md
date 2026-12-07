@@ -116,12 +116,12 @@ Windowsの「設定 → Bluetoothとデバイス」で左右のJoy-Conをペア�
 「Yellow HSV settings」のスライダーで黄色の色相・彩度・明るさの上下限を変更できます。誤検出を減らすには `Saturation min` または `Value min` を上げてください。検出が消える場合は戻してください。`s` で `settings.json` に保存します。
 黄色の彩度下限の初期値は190です。最初の実機録画107フレームで、彩度下限160では88フレームに黄色候補が複数あり、180では16フレーム、190では10フレームに減りました。190でも全107フレームに黄色候補が残りました。この録画の照明条件に合わせた値であり、位置・姿勢精度の測定ではありません。プレビュー終了時にも設定を保存します。
 
-テスト用動画は `python record_test.py` で録画できます。左右のIMUが `LIVE` のときにプレビューでSpaceを押すと、古いIMUサンプルを破棄して新しいソフトウェア基準を開始します。両方のJoy-Conをボタン面がカメラに見える位置で約3秒静止させ、その後30秒間録画します。待機中のIMUデータは負の時刻で `.imu.csv` に残し、ジャイロのオフセット推定に利用します。`.recording.json` に基準更新から映像開始までの時間とサンプル数を記録します。これはJoy-Con本体の工場校正を変更する操作ではありません。`q` は録画前なら中止、録画中ならその時点まで保存です。`v` はIMUなしの映像のみ録画です。録画ファイルはGit管理から除外しています。
+テスト用動画は `python record_test.py` で録画できます。左右のIMUが `LIVE` のときにプレビューでSpaceを押すと、古いIMUサンプルを破棄してソフトウェア基準用の静止サンプルを3秒取得します。画面に `RESET DONE` が出てからさらに3秒待ち、その間に両方のJoy-Conのボタン面をカメラに向けます。その後30秒間録画します。待機中のIMUデータは負の時刻で `.imu.csv` に残し、最初の静止3秒だけをジャイロのオフセット推定に利用します。`.recording.json` に各段階の時間とサンプル数を記録します。これはJoy-Con本体の工場校正を変更する操作ではありません。`q` は録画前なら中止、録画中ならその時点まで保存です。`v` はIMUなしの映像のみ録画です。録画ファイルはGit管理から除外しています。
 
-新しい録画を照合するときは、保存されたファイル名の `.avi` を除いた部分を両コマンドに指定します。冒頭フレームで両側の光学姿勢が取れない場合は、ボタン面を見せた状態で撮り直してください。
+新しい録画を照合するときは、保存されたファイル名の `.avi` を除いた部分を両コマンドに指定します。`--auto-anchor` は最初の12秒から、両方の色付き筐体が正面向きに安定して映るフレームを探します。そこを画像・IMU融合の初期位置とし、前のフレームは `WAIT_ANCHOR` と表示してXYZを出しません。正面が見つからない場合は録画条件を見直します。
 
 ```powershell
-.\.venv\Scripts\python.exe optical_only.py --recording-stem recordings/joycon-test-YYYYMMDD-HHMMSS --max-frames 1
+.\.venv\Scripts\python.exe optical_only.py --recording-stem recordings/joycon-test-YYYYMMDD-HHMMSS --auto-anchor --max-frames 1
 .\.venv\Scripts\python.exe color_template_trial.py --recording-stem recordings/joycon-test-YYYYMMDD-HHMMSS --vision-every-n 1 --match-mode two_tone
 ```
 プレビューに `LOW LIGHT` が出た場合は照明を明るくしてから撮影してください。実際に暗い録画では彩度の強い黄色が失われ、単純な閾値緩和は背景の誤検出を増やしました。

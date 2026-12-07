@@ -11,6 +11,10 @@ from tracker.config import load
 from tracker.imu import Recorder
 
 
+IMU_CALIBRATION_S = 3.0
+POSE_SETUP_S = 3.0
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--guided-calibration', action='store_true', help='Show known static poses for IMU/CAD alignment')
@@ -41,7 +45,10 @@ def main():
             if not ok:
                 raise RuntimeError('Camera stopped during recording')
             now = time.monotonic()
-            if state == 'countdown' and now-started >= 3:
+            if state == 'calibrating' and now-started >= IMU_CALIBRATION_S:
+                imu.complete_reset(now)
+                state, started = 'countdown', now
+            if state == 'countdown' and now-started >= POSE_SETUP_S:
                 height, width = frame.shape[:2]
                 path = out_dir / f'joycon-test-{datetime.now():%Y%m%d-%H%M%S}.avi'
                 raw_path = path.with_suffix('.raw.avi')
@@ -60,9 +67,11 @@ def main():
             panel = frame.copy()
             brightness = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[:, :, 2].mean()
             if state == 'ready':
-                message = 'SPACE: reset IMU, hold still 3s, then record   Q: cancel'
+                message = 'SPACE: IMU reset 3s + setup 3s + 30s record   Q: cancel'
+            elif state == 'calibrating':
+                message = f'IMU RESET: HOLD STILL   {max(0, IMU_CALIBRATION_S-(now-started)):.1f}s'
             elif state == 'countdown':
-                message = f'IMU ZERO: HOLD STILL   Recording in {max(0, 3-(now-started)):.1f}s'
+                message = f'RESET DONE: SHOW BOTH JOY-CONS   Recording in {max(0, POSE_SETUP_S-(now-started)):.1f}s'
             else:
                 message = f'RECORDING {duration_limit-(now-started):.1f}s   Q: stop and save'
             cv2.rectangle(panel, (0, 0), (min(850, panel.shape[1]), 65), (0, 0, 0), -1)
@@ -87,7 +96,7 @@ def main():
             key = cv2.waitKey(1) & 255
             if state == 'ready' and key == ord(' ') and 'NO DATA' not in status:
                 imu.reset_reference(now)
-                state, started = 'countdown', now
+                state, started = 'calibrating', now
             elif state == 'ready' and key == ord('v'):
                 # Preserve the video-only escape path when Bluetooth is absent.
                 state, started = 'countdown', now

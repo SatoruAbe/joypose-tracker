@@ -6,6 +6,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial import ConvexHull, cKDTree
 from tracker.camera import load_calibration
+from tracker.anchor_detection import find_front_anchor, front_candidates
 from tracker.model import load_mesh
 
 STEM = 'recordings/joycon-test-20261207-005722'
@@ -79,6 +80,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--recording-stem', default=STEM)
     parser.add_argument('--max-frames', type=int)
+    parser.add_argument('--auto-anchor', action='store_true',
+                        help='Start at the first stable front-facing pair')
     args = parser.parse_args()
     if args.max_frames is not None and args.max_frames < 1:
         parser.error('--max-frames must be positive')
@@ -86,6 +89,10 @@ def main():
     video = cv2.VideoCapture(stem+'.avi')
     if not video.isOpened():
         raise RuntimeError(f'Cannot open recording: {stem}.avi')
+    anchor_index = find_front_anchor(video) if args.auto_anchor else 0
+    if args.auto_anchor:
+        video.set(cv2.CAP_PROP_POS_FRAMES, anchor_index)
+        print(f'FRONT ANCHOR frame {anchor_index}', flush=True)
     width, height = int(video.get(cv2.CAP_PROP_FRAME_WIDTH)), int(video.get(cv2.CAP_PROP_FRAME_HEIGHT))
     output = cv2.VideoWriter(stem+'-optical-only.mp4', cv2.VideoWriter_fourcc(*'mp4v'),
                              video.get(cv2.CAP_PROP_FPS), (width, height))
@@ -97,7 +104,8 @@ def main():
     with open(stem+'-optical-only.csv', 'w', newline='') as handle:
         writer = csv.writer(handle)
         writer.writerow('frame side status iou rx ry rz x y z'.split())
-        frame_index = 0
+        frame_index = anchor_index
+        processed = 0
         while True:
             ok, frame = video.read()
             if not ok:
@@ -108,10 +116,13 @@ def main():
             cv2.putText(panel, 'CAD silhouette only / no IMU / ambiguous rotations',
                         (12, 28), 0, .7, (255, 255, 255), 2)
             for side, raw_mask in enumerate(masks):
-                mask = cv2.morphologyEx(raw_mask.astype(np.uint8), cv2.MORPH_CLOSE,
-                                        np.ones((13, 13), np.uint8))
-                contours = [contour for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL,
-                            cv2.CHAIN_APPROX_SIMPLE)[0] if cv2.contourArea(contour)>200]
+                if args.auto_anchor:
+                    contours = [item[1] for item in front_candidates(panel)[side]]
+                else:
+                    mask = cv2.morphologyEx(raw_mask.astype(np.uint8), cv2.MORPH_CLOSE,
+                                            np.ones((13, 13), np.uint8))
+                    contours = [contour for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL,
+                                cv2.CHAIN_APPROX_SIMPLE)[0] if cv2.contourArea(contour)>200]
                 if previous[side] is not None:
                     predicted = cv2.projectPoints(np.zeros((1, 3)), previous[side][:3],
                                                   previous[side][3:], K, DIST)[0].ravel()
@@ -141,7 +152,8 @@ def main():
                     writer.writerow([frame_index, 'LR'[side], 'LOST', '', *['']*6])
             output.write(panel)
             frame_index += 1
-            if args.max_frames is not None and frame_index >= args.max_frames:
+            processed += 1
+            if args.max_frames is not None and processed >= args.max_frames:
                 break
             if frame_index % 75 == 0:
                 print(frame_index, counts, flush=True)
