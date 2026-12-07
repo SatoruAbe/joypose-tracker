@@ -43,7 +43,8 @@ class TranslationFilter:
         self.reacquire_count = 0
         return self.position.copy()
 
-    def step(self, time_s, acceleration, measurement=None, reacquire_allowed=True):
+    def step(self, time_s, acceleration, measurement=None, reacquire_allowed=True,
+             depth_allowed=True):
         """Return position and source status; IMU_LOST can continue after vision.
 
         Continuous output remains explicitly low confidence after visual expiry.
@@ -78,9 +79,11 @@ class TranslationFilter:
         if measurement is not None and age <= self.max_prediction_age:
             radius = self.radius(age, np.linalg.norm(a))
             if self.full_3d_radius_gate:
-                depth_accepted = np.linalg.norm(measurement - predicted_position) <= radius
+                depth_accepted = (depth_allowed and
+                                  np.linalg.norm(measurement - predicted_position) <= radius)
             else:
-                depth_accepted = abs(measurement[2] - predicted_position[2]) <= self.max_depth_innovation_m
+                depth_accepted = (depth_allowed and
+                                  abs(measurement[2] - predicted_position[2]) <= self.max_depth_innovation_m)
             adjusted = measurement.copy()
             if not depth_accepted and measurement[2] > .1:
                 # Preserve the observed image ray while holding the last
@@ -119,9 +122,11 @@ class TranslationFilter:
         if measurement is not None:
             reacquire_radius = self.radius(age, np.linalg.norm(a))
             if self.full_3d_radius_gate:
-                depth_accepted = np.linalg.norm(measurement - self.position) < reacquire_radius
+                depth_accepted = (depth_allowed and
+                                  np.linalg.norm(measurement - self.position) < reacquire_radius)
             else:
-                depth_accepted = abs(measurement[2] - self.position[2]) < self.max_depth_innovation_m
+                depth_accepted = (depth_allowed and
+                                  abs(measurement[2] - self.position[2]) < self.max_depth_innovation_m)
             adjusted_xy = measurement[:2] if depth_accepted else measurement[:2] * self.position[2] / max(measurement[2], .1)
         if (measurement is not None
                 and np.linalg.norm(adjusted_xy - self.position[:2]) < self.radius(age, np.linalg.norm(a))):

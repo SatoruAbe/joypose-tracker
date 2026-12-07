@@ -59,7 +59,6 @@ def fit_visible_edges(contour, bank, imu_rotation, camera, distortion,
     """Search nearby view templates and image-plane shifts at three depths."""
     if len(bank.segments) == 0:
         return None
-    maps = directional_distance_maps(frame, region)
     x, y, w, h = cv2.boundingRect(contour)
     center = np.array([x+w/2, y+h/2], float)
     ray = cv2.undistortPoints(center.reshape(1, 1, 2), camera,
@@ -70,7 +69,9 @@ def fit_visible_edges(contour, bank, imu_rotation, camera, distortion,
         depth = float(np.clip(previous[5], .3, 1.5))
     depths = np.clip(depth + np.array([-.035, 0., .035]), .3, 1.5)
     rvec = Rotation.from_matrix(imu_rotation).as_rotvec()
-    best = None
+    projections = []
+    bounds = [float(region[0]), float(region[1]),
+              float(region[0] + region[2]), float(region[1] + region[3])]
     for template_id, view_error in bank.nearest(imu_rotation, 2):
         segments = scoring_segments(bank.edges(template_id))
         for z in depths:
@@ -79,15 +80,30 @@ def fit_visible_edges(contour, bank, imu_rotation, camera, distortion,
             if len(lines) < 4:
                 continue
             points, bins = sample_projected_edges(lines)
-            for dy in range(-16, 17, 8):
-                for dx in range(-16, 17, 8):
-                    score = chamfer_score(maps, points, bins, dx, dy, region)
-                    score += .0125*np.hypot(dx, dy) + .004*abs(z-depth)*1000
-                    if best is None or score < best[0]:
-                        best = (score, template_id, rvec, tvec.copy(), dx, dy,
-                                view_error)
-    if best is None:
+            projections.append((template_id, view_error, tvec, points, bins))
+            # A hand can leave only a small colored patch visible. The search
+            # image must still contain the whole predicted CAD projection and
+            # its allowed pixel shifts, not just the colored patch.
+            bounds[0] = min(bounds[0], float(points[:, 0].min()) - 20)
+            bounds[1] = min(bounds[1], float(points[:, 1].min()) - 20)
+            bounds[2] = max(bounds[2], float(points[:, 0].max()) + 20)
+            bounds[3] = max(bounds[3], float(points[:, 1].max()) + 20)
+    if not projections:
         return None
+    height, width = frame.shape[:2]
+    x0, y0 = max(0, int(np.floor(bounds[0]))), max(0, int(np.floor(bounds[1])))
+    x1, y1 = min(width, int(np.ceil(bounds[2]))), min(height, int(np.ceil(bounds[3])))
+    region = (x0, y0, x1-x0, y1-y0)
+    maps = directional_distance_maps(frame, region)
+    best = None
+    for template_id, view_error, tvec, points, bins in projections:
+        for dy in range(-16, 17, 8):
+            for dx in range(-16, 17, 8):
+                score = chamfer_score(maps, points, bins, dx, dy, region)
+                score += .0125*np.hypot(dx, dy) + .004*abs(tvec[2]-depth)*1000
+                if best is None or score < best[0]:
+                    best = (score, template_id, rvec, tvec.copy(), dx, dy,
+                            view_error)
     score, template_id, rvec, tvec, dx, dy, view_error = best
     points, bins = sample_projected_edges(project_segments(
         scoring_segments(bank.edges(template_id)), rvec, tvec, camera, distortion))

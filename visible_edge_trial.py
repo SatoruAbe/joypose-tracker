@@ -13,7 +13,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from optical_only import K, DIST
-from tracker.color_constraint import color_search_roi, purple_candidates
+from tracker.color_constraint import (align_pose_xy_to_color, color_search_roi,
+                                      color_support, purple_candidates)
 from tracker.edge_template_bank import EdgeTemplateBank, draw_segments, scoring_segments
 from tracker.imu_orientation import (FRONT_CAD_FRAME_CHANGE, acceleration_at_frames,
                                      cad_front_anchor, orientation_at_frames)
@@ -87,6 +88,7 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations, vision_e
                 raw_imu = rotations[side][index]
                 orientation = anchors[side].predict(raw_imu)
                 candidate = None
+                contours = []
                 if index % vision_every_n == 0:
                     contours = color_candidates(panel, side)
                     if previous[side] is not None:
@@ -108,16 +110,23 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations, vision_e
                             scoring_segments(banks[side].edges(template_id)).reshape(-1, 3),
                             pose[:3], pose[3:], K, DIST)[0].reshape(-1, 2)
                         iou = contour_iou(contour, lines)
-                        if score > 8 or iou < .25:
+                        hull = cv2.convexHull(lines.astype(np.float32)).reshape(-1, 2)
+                        support = color_support(hull, contour, margin_px=12)
+                        partial = (cv2.contourArea(contour) >= 600 and
+                                   score <= 8 and support >= .8)
+                        if score > 8 or (iou < .25 and not partial):
                             continue
                         if candidate is None or score-2*iou < candidate[2]-2*candidate[3]:
-                            candidate = (pose, template_id, score, iou, view_error)
+                            candidate = (pose, template_id, score, iou, view_error,
+                                         partial and iou < .25)
                 measured = candidate[0][3:] if candidate is not None else None
                 position, status = filters[side].step(timestamp,
                     accelerations[side][index], measured,
-                    reacquire_allowed=candidate is not None and candidate[3] >= .65)
+                    reacquire_allowed=candidate is not None and
+                    (candidate[3] >= .65 or candidate[5]),
+                    depth_allowed=candidate is None or not candidate[5])
                 if candidate is not None and status in ("VISION", "XY_ONLY", "REINIT_2D"):
-                    pose, template_id, score, iou, view_error = candidate
+                    pose, template_id, score, iou, view_error, partial = candidate
                     rvec = pose[:3]
                     previous[side] = pose
                     if iou >= .8 and score < 5 and status != "REINIT_2D":
@@ -127,6 +136,22 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations, vision_e
                     template_id = banks[side].nearest(orientation, 1)[0][0]
                     score = iou = view_error = None
                     rvec = Rotation.from_matrix(orientation).as_rotvec()
+                    if side == 0 and position is not None and contours:
+                        # A small visible shell patch can still constrain the
+                        # image-plane position when CAD edge scoring fails.
+                        contour = contours[0]
+                        if cv2.contourArea(contour) >= 600:
+                            pose = np.r_[rvec, position]
+                            lines = cv2.projectPoints(
+                                scoring_segments(banks[side].edges(template_id)).reshape(-1, 3),
+                                rvec, position, K, DIST)[0].reshape(-1, 2)
+                            hull = cv2.convexHull(lines.astype(np.float32)).reshape(-1, 2)
+                            aligned, shift_px = align_pose_xy_to_color(
+                                pose, hull, contour, K, DIST)
+                            if 0 < shift_px <= 100:
+                                position = filters[side].correct_xy_from_color(
+                                    timestamp, aligned[3:5])
+                                status = "COLOR_ONLY"
                     if position is not None:
                         previous[side] = np.r_[rvec, position]
                 results.append((status, position, rvec, template_id,

@@ -56,6 +56,15 @@ def test_bank_selects_view_and_edge_match_recovers_synthetic_position(tmp_path):
                      Rotation.from_matrix(rotation).inv()).magnitude()
     assert np.rad2deg(angular_error) <= 5.01
 
+    # A hand may hide nearly all shell color; the visible color ROI must not
+    # clip the CAD edges used for matching.
+    small_color = np.array([[[145, 145]], [[175, 145]],
+                            [[175, 165]], [[145, 165]]], np.int32)
+    partial_fit = fit_visible_edges(small_color, bank, rotation, camera,
+                                    distortion, image, (145, 145, 30, 20),
+                                    previous=pose)
+    assert partial_fit is not None and np.isfinite(partial_fit[2])
+
 
 def test_batched_edge_drawing_keeps_disconnected_segments_separate():
     segments = np.array([[[-.03, 0, 0], [-.02, 0, 0]],

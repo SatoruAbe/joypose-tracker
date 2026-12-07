@@ -76,6 +76,16 @@ def test_fixed_xy_gate_accepts_fast_motion_but_rejects_depth_jump():
     assert position[0] > 0
 
 
+def test_partial_color_match_updates_xy_without_claiming_depth():
+    tracker = TranslationFilter(min_radius_m=.1, max_radius_m=.1)
+    tracker.step(0., [0, 0, 0], [0, 0, .7])
+    position, status = tracker.step(.033, [0, 0, 0],
+                                    [.04, 0, .71], depth_allowed=False)
+    assert status == "XY_ONLY"
+    assert position[0] > 0
+    assert np.isclose(position[2], .7)
+
+
 def test_continuous_output_keeps_position_after_visual_loss_and_recovers():
     tracker = TranslationFilter(max_prediction_age=.1, continuous_output=True)
     tracker.step(0., [0, 0, 0], [0, 0, .7])
