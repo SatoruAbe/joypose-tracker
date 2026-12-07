@@ -74,3 +74,17 @@ def test_fixed_xy_gate_accepts_fast_motion_but_rejects_depth_jump():
     assert status == "XY_ONLY"
     assert np.isclose(position[2], .7)
     assert position[0] > 0
+
+
+def test_continuous_output_keeps_position_after_visual_loss_and_recovers():
+    tracker = TranslationFilter(max_prediction_age=.1, continuous_output=True)
+    tracker.step(0., [0, 0, 0], [0, 0, .7])
+    position, status = tracker.step(.05, [2, 0, 0])
+    assert status == "PRED" and position is not None
+    position, status = tracker.step(.15, [2, 0, 0])
+    assert status == "IMU_LOST" and np.isfinite(position).all()
+    position, status = tracker.step(.4, [2, 0, 0])
+    assert status == "IMU_LOST" and np.isfinite(position).all()
+    assert position[0] > 0
+    position, status = tracker.step(.43, [0, 0, 0], position.copy())
+    assert status in ("VISION", "XY_ONLY") and position is not None

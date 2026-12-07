@@ -6,7 +6,7 @@ import numpy as np
 class TranslationFilter:
     def __init__(self, max_prediction_age=.25, min_radius_m=.01, max_radius_m=.05,
                  accel_radius_gain_s2=0., center_accel_scale=1., max_depth_innovation_m=.05,
-                 full_3d_radius_gate=False):
+                 full_3d_radius_gate=False, continuous_output=False):
         self.max_prediction_age = max_prediction_age
         self.min_radius_m = min_radius_m
         self.max_radius_m = max_radius_m
@@ -14,6 +14,7 @@ class TranslationFilter:
         self.center_accel_scale = center_accel_scale
         self.max_depth_innovation_m = max_depth_innovation_m
         self.full_3d_radius_gate = full_3d_radius_gate
+        self.continuous_output = continuous_output
         self.position = None
         self.velocity = np.zeros(3)
         self.time = None
@@ -43,10 +44,9 @@ class TranslationFilter:
         return self.position.copy()
 
     def step(self, time_s, acceleration, measurement=None, reacquire_allowed=True):
-        """Return (position, status). Status is VISION, PRED, or LOST.
+        """Return position and source status; IMU_LOST can continue after vision.
 
-        The IMU only supports brief prediction; long gaps require a new image.
-        Large camera pose jumps are rejected as physically implausible.
+        Continuous output remains explicitly low confidence after visual expiry.
         """
         measurement = None if measurement is None else np.asarray(measurement, float)
         if self.position is None:
@@ -60,10 +60,13 @@ class TranslationFilter:
             return self.position.copy(), "VISION"
 
         dt = float(time_s - self.time)
-        if dt < 0 or dt > .2:
+        if dt < 0 or (dt > .2 and not self.continuous_output):
             self.position = None
             self.velocity[:] = 0
             return self.step(time_s, acceleration, measurement)
+        if dt > .2:
+            # A long sample gap cannot safely be integrated at full duration.
+            dt = .2
         a = np.array(acceleration, float, copy=True)
         a *= min(1., 6. / max(np.linalg.norm(a), 1e-9))
         predicted_position = self.position + self.velocity * dt + .5 * self.center_accel_scale * a * dt**2
@@ -111,7 +114,8 @@ class TranslationFilter:
             return self.position.copy(), "PRED"
         # Reacquire image-plane position near the last reliable position. A
         # remote CAD depth after a loss does not become a new 3D origin.
-        self.velocity[:] = 0
+        if not self.continuous_output:
+            self.velocity[:] = 0
         if measurement is not None:
             reacquire_radius = self.radius(age, np.linalg.norm(a))
             if self.full_3d_radius_gate:
@@ -148,4 +152,6 @@ class TranslationFilter:
         else:
             self.reacquire_xy = None
             self.reacquire_count = 0
+        if self.continuous_output:
+            return self.position.copy(), "IMU_LOST"
         return None, "LOST"
