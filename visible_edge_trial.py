@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import json
 from pathlib import Path
 from queue import Empty, Full, Queue
 import threading
@@ -194,6 +195,8 @@ def main():
     worker = threading.Thread(target=pose_worker,
         args=(inputs, outputs, stop, banks, rotations, accelerations,
               args.vision_every_n), daemon=True)
+    processing_start = time.perf_counter()
+    processed_frames = 0
     reader.start()
     worker.start()
     with open(str(output) + ".csv", "w", newline="") as stream:
@@ -253,12 +256,23 @@ def main():
                     break
             if (index+1) % 75 == 0:
                 print(index+1, f"pose {pose_ms:.1f}ms", flush=True)
+            processed_frames += 1
     reader.join(timeout=5)
     worker.join(timeout=5)
     capture.release()
     writer.release()
     if args.show:
         cv2.destroyAllWindows()
+    processing_elapsed_s = time.perf_counter()-processing_start
+    metrics = {"frames": processed_frames,
+               "vision_every_n": args.vision_every_n,
+               "source_duration_s": float(times[min(processed_frames, len(times))-1]-times[0])
+               if processed_frames else 0.,
+               "processing_elapsed_s": processing_elapsed_s,
+               "video_fps": fps}
+    Path(str(output) + ".metrics.json").write_text(
+        json.dumps(metrics, indent=2), encoding="utf-8")
+    print(metrics)
     print(output)
 
 

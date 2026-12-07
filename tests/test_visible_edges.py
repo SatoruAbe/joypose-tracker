@@ -3,6 +3,7 @@ import numpy as np
 from tracker.model import box_mesh
 from tracker.visible_edges import edge_mesh, visible_edge_segments
 from tracker.edge_template_bank import build_bank, EdgeTemplateBank
+from tracker.edge_template_bank import draw_segments
 from tracker.visible_edge_match import directional_distance_maps, fit_visible_edges
 
 
@@ -54,3 +55,14 @@ def test_bank_selects_view_and_edge_match_recovers_synthetic_position(tmp_path):
     angular_error = (Rotation.from_rotvec(fit[0][:3]) *
                      Rotation.from_matrix(rotation).inv()).magnitude()
     assert np.rad2deg(angular_error) <= 5.01
+
+
+def test_batched_edge_drawing_keeps_disconnected_segments_separate():
+    segments = np.array([[[-.03, 0, 0], [-.02, 0, 0]],
+                         [[.02, 0, 0], [.03, 0, 0]]], np.float32)
+    camera = np.array([[500., 0, 160], [0, 500., 160], [0, 0, 1]])
+    image = np.zeros((320, 320, 3), np.uint8)
+    draw_segments(image, segments, np.zeros(3), np.array([0, 0, .7]),
+                  camera, np.zeros(5), (255, 255, 255))
+    assert np.count_nonzero(image) > 0
+    assert np.count_nonzero(image[160, 155:166]) == 0

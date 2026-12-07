@@ -89,6 +89,6 @@ def scoring_segments(segments, limit=1600):
 def draw_segments(image, segments, rvec, tvec, camera, distortion,
                   color=(255, 255, 0), thickness=1):
     lines = project_segments(segments, rvec, tvec, camera, distortion)
-    for line in lines.astype(np.int32):
-        cv2.line(image, tuple(line[0]), tuple(line[1]), color, thickness)
+    if len(lines):
+        cv2.polylines(image, list(lines.astype(np.int32)), False, color, thickness)
     return lines

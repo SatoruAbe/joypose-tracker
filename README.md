@@ -11,6 +11,8 @@ python visible_edge_trial.py --vision-every-n 3
 
 この経路は録画再処理の試験版です。カメラ・Bluetooth IMUのライブ入力を使う実時間版、SteamVR出力、位置・姿勢誤差の実測は未完了です。
 
+比較動画は `python visible_edge_trial.py --vision-every-n 1`（毎フレーム画像照合）と `python visible_edge_trial.py --vision-every-n 8`（録画15秒を15秒以内に処理できた間隔）で生成します。各条件の処理時間は同名の `.metrics.json` に保存します。実測の比較は [可視エッジ方式の説明](docs/visible_edge_templates.md) を参照してください。
+
 現在のIMU予測、画像による定期補正、画像照合の間引き、状態表示と実測値は [追跡方式の説明](docs/tracking_architecture.md) を参照してください。
 
 ## 手による部分遮蔽とCAD包含
