@@ -11,11 +11,13 @@ from optical_only import K, DIST, MESHES, outline
 from tracker.imu_orientation import (acceleration_at_frames, orientation_at_frames,
                                      cad_front_anchor, FRONT_CAD_FRAME_CHANGE)
 from tracker.translation_filter import TranslationFilter
+from tracker.color_constraint import (purple_region, align_pose_xy_to_color,
+                                      box_center, projection_fits_color)
 
 
 STEM = Path("recordings/joycon-test-20261207-005722")
 INPUT = STEM.with_name(STEM.name + "-shaded-fixed100.csv")
-OUTPUT = STEM.with_name(STEM.name + "-shaded-fixed100-fused")
+OUTPUT = STEM.with_name(STEM.name + "-shaded-fixed100-color-fused")
 POSITION_RADIUS_M = .100
 DEPTH_INNOVATION_M = .025
 
@@ -51,22 +53,27 @@ def main():
                                  center_accel_scale=.3) for _ in range(2)]
     last_match_times = [None, None]
     counts = {side: {status: 0 for status in ("VISION", "XY_ONLY", "REINIT_2D",
-                                          "PRED", "LOST")} for side in "LR"}
+                                          "PRED", "LOST", "COLOR_2D",
+                                          "COLOR_UNCERTAIN")} for side in "LR"}
     with open(str(OUTPUT) + ".csv", "w", newline="") as stream:
         log = csv.writer(stream)
         log.writerow(["frame", "time_s", "side", "status", "roi_radius_mm",
-                      "x", "y", "z", "raw_x", "raw_y", "raw_z"])
+                      "x", "y", "z", "raw_x", "raw_y", "raw_z",
+                      "color_center_error_px", "color_center_after_px",
+                      "model_within_color"])
         for index, time_s in enumerate(times):
             ok, frame = capture.read()
             if not ok:
                 raise RuntimeError(f"Video ended at frame {index}")
             panel = cv2.LUT(frame, np.uint8(255*5*np.arange(256.)/(255+4*np.arange(256.))))
-            cv2.putText(panel, "IMU rotation 5 deg / XY gate fixed 100 mm / Z gate 25 mm",
+            cv2.putText(panel, "IMU 5 deg / XY 100 mm / Z 25 mm / purple color constraint",
                         (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .7, (255, 255, 255), 2)
             for side_index, letter in enumerate("LR"):
                 row = rows[(index, letter)]
                 has_visual = row["status"] == "FIT"
                 raw = np.array([float(row[k]) for k in "xyz"]) if has_visual else None
+                previous_depth = (filters[side_index].position[2]
+                                  if filters[side_index].position is not None else None)
                 if last_match_times[side_index] is not None and time_s - last_match_times[side_index] <= .35:
                     radius_mm = 1000 * POSITION_RADIUS_M
                 else:
@@ -76,12 +83,55 @@ def main():
                     reacquire_allowed=has_visual and float(row["iou"]) >= .65)
                 if has_visual:
                     last_match_times[side_index] = time_s
+                visual_status = status
+                if has_visual and visual_status in ("VISION", "XY_ONLY", "REINIT_2D"):
+                    rvec = np.array([float(row[k]) for k in ("rx", "ry", "rz")])
+                else:
+                    rvec = Rotation.from_matrix(rotations[side_index][index]).as_rotvec()
+
+                color_contour = purple_region(panel) if side_index == 0 else None
+                color_error = ""
+                color_error_after = ""
+                within_color = ""
+                projected = None
+                if side_index == 0 and color_contour is not None and filters[0].position is not None:
+                    if position is None:
+                        position = filters[0].position.copy()
+                    pose = np.r_[rvec, position]
+                    projected = outline(MESHES[0], pose)
+                    pose, color_error = align_pose_xy_to_color(
+                        pose, projected, color_contour, K, DIST)
+                    position = filters[0].correct_xy_from_color(time_s, pose[3:5])
+                    projected = outline(MESHES[0], np.r_[rvec, position])
+                    within_color = projection_fits_color(projected, color_contour)
+                    depth_reverted = False
+                    if not within_color and visual_status == "VISION" and previous_depth is not None:
+                        # A color/model size conflict cannot validate a new Z.
+                        filters[0].position[2] = previous_depth
+                        filters[0].velocity[2] = 0
+                        position = filters[0].position.copy()
+                        projected = outline(MESHES[0], np.r_[rvec, position])
+                        pose, _ = align_pose_xy_to_color(
+                            np.r_[rvec, position], projected, color_contour, K, DIST)
+                        position = filters[0].correct_xy_from_color(time_s, pose[3:5])
+                        projected = outline(MESHES[0], np.r_[rvec, position])
+                        within_color = projection_fits_color(projected, color_contour)
+                        depth_reverted = True
+                    color_error_after = float(np.linalg.norm(
+                        box_center(projected) - box_center(color_contour)))
+                    if not within_color or visual_status in ("PRED", "LOST", "REINIT_2D"):
+                        status = "COLOR_2D"
+                    elif depth_reverted:
+                        status = "XY_ONLY"
+                    cv2.drawContours(panel, [color_contour], -1, (255, 0, 255), 2)
+                elif side_index == 0 and position is not None:
+                    status = "COLOR_UNCERTAIN"
                 counts[letter][status] += 1
                 raw_values = list(raw) if raw is not None else ["", "", ""]
                 log.writerow([index, time_s, letter, status,
                               round(float(radius_mm), 1) if radius_mm is not None else "",
                               *(position if position is not None else ["", "", ""]),
-                              *raw_values])
+                              *raw_values, color_error, color_error_after, within_color])
                 radius_label = f"ROI {radius_mm:.0f}mm" if radius_mm is not None else "ROI full"
                 depth_label = (f"Z {position[2]:.2f}m / raw {raw[2]:.2f}m"
                                if position is not None and raw is not None else
@@ -91,16 +141,13 @@ def main():
                             cv2.FONT_HERSHEY_SIMPLEX, .55, (255, 255, 255), 2)
                 if position is None:
                     continue
-                # Display the current IMU-constrained orientation even during a
-                # brief optical loss; position is marked PRED, not a visual fit.
-                if has_visual and status in ("VISION", "XY_ONLY", "REINIT_2D"):
-                    rvec = np.array([float(row[k]) for k in ("rx", "ry", "rz")])
-                else:
-                    rvec = Rotation.from_matrix(rotations[side_index][index]).as_rotvec()
-                pose = np.r_[rvec, position]
-                projected = outline(MESHES[side_index], pose).astype(np.int32)
+                if side_index == 0 and status in ("COLOR_2D", "COLOR_UNCERTAIN"):
+                    # A colored region gives a 2D position, not a valid 3D outline.
+                    continue
+                if projected is None:
+                    projected = outline(MESHES[side_index], np.r_[rvec, position])
                 color = (255, 255, 0) if status == "VISION" else (0, 165, 255)
-                cv2.polylines(panel, [projected], True, color, 2)
+                cv2.polylines(panel, [projected.astype(np.int32)], True, color, 2)
                 axes = cv2.projectPoints(np.vstack((np.zeros(3), np.eye(3)*.035)),
                                          rvec, position, K, DIST)[0].reshape(-1, 2).astype(int)
                 for endpoint, axis_color in zip(axes[1:], ((0, 0, 255), (0, 255, 0), (255, 80, 0))):

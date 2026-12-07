@@ -1,5 +1,15 @@
 # Joy-Con Markerless 6DoF Tracker — optical prototype
 
+## 紫の色領域による画像内位置の補正
+
+`render_translation_fusion.py` は紫の色領域を毎フレーム抽出し、左Joy-Conの投影中心をその領域の中心へ寄せます。補正はカメラ座標のXYだけに適用し、色から奥行きを確定したとは扱いません。投影したCAD輪郭が色領域より大きくはみ出す場合は `COLOR_2D` とし、紫の抽出輪郭だけを表示します。色領域が不明瞭な場合は `COLOR_UNCERTAIN` と表示します。右Joy-Conの処理は従来どおりです。結果は `recordings/joycon-test-20261207-005722-shaded-fixed100-color-fused.mp4` と同名のCSVです。
+
+この録画では451フレーム中430フレームで紫領域を採用しました。採用フレームの投影中心と色領域中心の差は補正後の中央値0.5px、95パーセンタイル0.7pxです。`COLOR_2D` は242フレーム、`COLOR_UNCERTAIN` は21フレームでした。これらは画像内中心の整合を示す値で、奥行き・姿勢の精度を示しません。
+
+```powershell
+.\.venv\Scripts\python.exe render_translation_fusion.py
+```
+
 ## CAD部品エッジを使う録画試験
 
 ### 画面内探索を固定100mmにした比較

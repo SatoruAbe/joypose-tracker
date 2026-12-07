@@ -27,6 +27,21 @@ class TranslationFilter:
                              + self.accel_radius_gain_s2 * acceleration_magnitude,
                              self.min_radius_m, self.max_radius_m))
 
+    def correct_xy_from_color(self, time_s, xy):
+        """Apply an image-plane-only shell observation without changing depth."""
+        if self.position is None:
+            return None
+        xy = np.asarray(xy, dtype=float)
+        if xy.shape != (2,) or not np.isfinite(xy).all():
+            raise ValueError("Color correction requires finite XY")
+        if np.linalg.norm(xy - self.position[:2]) > .03:
+            self.velocity[:2] = 0
+        self.position[:2] = xy
+        self.last_visual_time = time_s
+        self.reacquire_xy = None
+        self.reacquire_count = 0
+        return self.position.copy()
+
     def step(self, time_s, acceleration, measurement=None, reacquire_allowed=True):
         """Return (position, status). Status is VISION, PRED, or LOST.
 
