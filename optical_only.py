@@ -1,4 +1,5 @@
 """Offline CAD silhouette pose fitting without IMU input."""
+import argparse
 import csv
 import cv2
 import numpy as np
@@ -75,12 +76,25 @@ def solve(contour, vertices, prior=None):
 
 
 def main():
-    video = cv2.VideoCapture(STEM+'.avi')
-    output = cv2.VideoWriter(STEM+'-optical-only.mp4', cv2.VideoWriter_fourcc(*'mp4v'),
-                             video.get(cv2.CAP_PROP_FPS), (1280, 720))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--recording-stem', default=STEM)
+    parser.add_argument('--max-frames', type=int)
+    args = parser.parse_args()
+    if args.max_frames is not None and args.max_frames < 1:
+        parser.error('--max-frames must be positive')
+    stem = args.recording_stem
+    video = cv2.VideoCapture(stem+'.avi')
+    if not video.isOpened():
+        raise RuntimeError(f'Cannot open recording: {stem}.avi')
+    width, height = int(video.get(cv2.CAP_PROP_FRAME_WIDTH)), int(video.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    output = cv2.VideoWriter(stem+'-optical-only.mp4', cv2.VideoWriter_fourcc(*'mp4v'),
+                             video.get(cv2.CAP_PROP_FPS), (width, height))
+    if not output.isOpened():
+        video.release()
+        raise RuntimeError('Cannot create optical-only video')
     previous = [None, None]
     counts = [0, 0]
-    with open(STEM+'-optical-only.csv', 'w', newline='') as handle:
+    with open(stem+'-optical-only.csv', 'w', newline='') as handle:
         writer = csv.writer(handle)
         writer.writerow('frame side status iou rx ry rz x y z'.split())
         frame_index = 0
@@ -127,6 +141,8 @@ def main():
                     writer.writerow([frame_index, 'LR'[side], 'LOST', '', *['']*6])
             output.write(panel)
             frame_index += 1
+            if args.max_frames is not None and frame_index >= args.max_frames:
+                break
             if frame_index % 75 == 0:
                 print(frame_index, counts, flush=True)
     video.release()

@@ -1,4 +1,4 @@
-"""Record a short, user-triggered local webcam test clip."""
+"""Record synchronized webcam and Joy-Con IMU data after a user-triggered reset."""
 import argparse
 import csv
 from datetime import datetime
@@ -14,6 +14,8 @@ from tracker.imu import Recorder
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--guided-calibration', action='store_true', help='Show known static poses for IMU/CAD alignment')
+    parser.add_argument('--duration', type=float,
+                        help='Recording duration in seconds (default: 30; guided: 25)')
     args = parser.parse_args()
     cfg = load('settings.json')
     camera = capture(cfg['camera']['source'], cfg['camera']['width'], cfg['camera']['height'],
@@ -29,7 +31,10 @@ def main():
     recorded_until = None
     imu = Recorder()
     times = []
-    duration_limit = 25 if args.guided_calibration else 15
+    duration_limit = args.duration if args.duration is not None else (
+        25 if args.guided_calibration else 30)
+    if duration_limit <= 0:
+        parser.error('--duration must be positive')
     try:
         while True:
             ok, frame = camera.read()
@@ -55,9 +60,9 @@ def main():
             panel = frame.copy()
             brightness = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[:, :, 2].mean()
             if state == 'ready':
-                message = 'SPACE: record after 3s countdown   Q: cancel'
+                message = 'SPACE: reset IMU, hold still 3s, then record   Q: cancel'
             elif state == 'countdown':
-                message = f'Starting in {max(1, 3-int(now-started))}...'
+                message = f'IMU ZERO: HOLD STILL   Recording in {max(0, 3-(now-started)):.1f}s'
             else:
                 message = f'RECORDING {duration_limit-(now-started):.1f}s   Q: stop and save'
             cv2.rectangle(panel, (0, 0), (min(850, panel.shape[1]), 65), (0, 0, 0), -1)
@@ -80,7 +85,11 @@ def main():
                         (0,180,255) if 'NO DATA' in status else (0,255,0),2)
             cv2.imshow('Record Joy-Con test clip', panel)
             key = cv2.waitKey(1) & 255
-            if state == 'ready' and (key == ord('v') or (key == ord(' ') and 'NO DATA' not in status)):
+            if state == 'ready' and key == ord(' ') and 'NO DATA' not in status:
+                imu.reset_reference(now)
+                state, started = 'countdown', now
+            elif state == 'ready' and key == ord('v'):
+                # Preserve the video-only escape path when Bluetooth is absent.
                 state, started = 'countdown', now
             if key == ord('q'):
                 break
@@ -92,7 +101,7 @@ def main():
         imu.finish(path,times)
     if frames:
         duration = max(recorded_until-started, 0.1)
-        measured_fps = frames / duration
+        measured_fps = (frames-1) / duration if frames > 1 else 1.0
         source = cv2.VideoCapture(str(raw_path))
         output = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'MJPG'),
                                  measured_fps, (width, height))

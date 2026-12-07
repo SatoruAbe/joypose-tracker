@@ -39,7 +39,9 @@ def orientation_at_frames(imu_path, frame_times, side, anchor_rotation, anchor_f
     acceleration = np.asarray([[float(r["a" + axis + "_raw"]) for axis in "xyz"]
                                for r in rows])
     quiet = np.linalg.norm(gyro, axis=1) < 150
-    bias = np.median(gyro[quiet], axis=0) if quiet.sum() > 50 else np.zeros(3)
+    preroll_quiet = quiet & (times < 0)
+    bias_window = preroll_quiet if preroll_quiet.sum() > 50 else quiet
+    bias = np.median(gyro[bias_window], axis=0) if bias_window.sum() > 50 else np.zeros(3)
     gyro -= bias
     sign = 1 if side == "left" else -1
     gyro = np.column_stack((-sign * gyro[:, 1], -gyro[:, 0], -sign * gyro[:, 2]))

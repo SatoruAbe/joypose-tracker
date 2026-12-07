@@ -1,5 +1,6 @@
 """Joy-Con Bluetooth HID. Host arrival clock shared with video."""
 import csv
+import json
 import struct
 import threading
 import time
@@ -24,6 +25,8 @@ def command(dev, seq, code, value):
 class Recorder:
     def __init__(self):
         self.stop=threading.Event()
+        self.lock=threading.Lock()
+        self.reset_time=None
         self.samples={s:deque(maxlen=12000) for s in JOYCON_PRODUCTS.values()}
         self.workers=[]
         for pid,side in JOYCON_PRODUCTS.items():
@@ -48,7 +51,8 @@ class Recorder:
                         now=time.monotonic()
                         rows=decode(packet,side,now)
                         if rows:
-                            self.samples[side].extend(rows)
+                            with self.lock:
+                                self.samples[side].extend(rows)
                             last=now
             except OSError:
                 pass
@@ -61,8 +65,19 @@ class Recorder:
             self.stop.wait(1)
 
     def status(self):
-        return '   '.join(s[0].upper()+(' LIVE' if q and time.monotonic()-q[-1][1]<.3 else ' NO DATA')
-                          for s,q in self.samples.items())
+        now=time.monotonic()
+        with self.lock:
+            return '   '.join(s[0].upper()+(' LIVE' if q and now-q[-1][1]<.3 else ' NO DATA')
+                              for s,q in self.samples.items())
+
+    def reset_reference(self, when=None):
+        """Start a new software IMU epoch and keep the countdown for bias estimation."""
+        when=time.monotonic() if when is None else float(when)
+        with self.lock:
+            self.reset_time=when
+            for queue in self.samples.values():
+                queue.clear()
+        return when
 
     def finish(self,path,times):
         self.stop.set()
@@ -70,6 +85,9 @@ class Recorder:
             worker.join(1)
         if not times:
             return
+        with self.lock:
+            reset_time=self.reset_time
+            samples={side:list(queue) for side,queue in self.samples.items()}
         with path.with_suffix('.frames.csv').open('w',newline='') as f:
             w=csv.writer(f)
             w.writerow(['frame','time_s'])
@@ -77,6 +95,19 @@ class Recorder:
         with path.with_suffix('.imu.csv').open('w',newline='') as f:
             w=csv.writer(f)
             w.writerow('estimated_s received_s side timer sample ax_raw ay_raw az_raw gx_raw gy_raw gz_raw'.split())
-            for t,rx,*data in sorted(a for q in self.samples.values() for a in q.copy()):
-                if times[0]<=t<=times[-1]:
+            for t,rx,*data in sorted(a for q in samples.values() for a in q):
+                if (reset_time if reset_time is not None else times[0])<=t<=times[-1]:
                     w.writerow([t-times[0],rx-times[0],*data])
+        if reset_time is not None:
+            metadata={
+                'imu_reset': 'software_epoch_and_gyro_bias_window',
+                'reset_before_video_s': round(times[0]-reset_time,6),
+                'imu_preroll_samples': {side:sum(reset_time<=row[0]<times[0]
+                                                for row in queue)
+                                        for side,queue in samples.items()},
+                'imu_video_samples': {side:sum(times[0]<=row[0]<=times[-1]
+                                              for row in queue)
+                                      for side,queue in samples.items()},
+            }
+            path.with_suffix('.recording.json').write_text(
+                json.dumps(metadata,indent=2),encoding='utf-8')

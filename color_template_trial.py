@@ -27,7 +27,6 @@ from tracker.visual_inertial_ekf import VisualInertialEKF
 
 
 STEM = Path("recordings/joycon-test-20261207-005722")
-OUTPUT = STEM.with_name(STEM.name + "-color-templates")
 
 
 def color_candidates(frame, side):
@@ -41,20 +40,27 @@ def color_candidates(frame, side):
             if cv2.contourArea(c) > 200 and min(cv2.boundingRect(c)[2:]) >= 8]
 
 
-def prepare_imu(times):
-    with (STEM.with_name(STEM.name + "-optical-only.csv")).open(newline="") as stream:
+def prepare_imu(times, stem=STEM):
+    anchor_path = stem.with_name(stem.name + "-optical-only.csv")
+    if not anchor_path.exists():
+        raise FileNotFoundError(
+            f"First-frame optical anchor missing: {anchor_path}. "
+            f"Run optical_only.py --recording-stem {stem} --max-frames 1")
+    with anchor_path.open(newline="") as stream:
         anchors = {(int(r["frame"]), r["side"]): r for r in csv.DictReader(stream)}
     rotations, accelerations, initial_poses = [], [], []
     for side, letter in (("left", "L"), ("right", "R")):
-        anchor = anchors[0, letter]
+        anchor = anchors.get((0, letter))
+        if anchor is None or anchor["status"] != "FIT":
+            raise ValueError(f"No first-frame optical pose for {letter} in {anchor_path}")
         initial_poses.append(np.array([float(anchor[k]) for k in
                                        ("rx", "ry", "rz", "x", "y", "z")]))
         initial = cad_front_anchor(Rotation.from_rotvec(
             [float(anchor[k]) for k in ("rx", "ry", "rz")]).as_matrix())
-        rotation = orientation_at_frames(str(STEM) + ".imu.csv", times, side,
+        rotation = orientation_at_frames(str(stem) + ".imu.csv", times, side,
                                          initial, body_frame_rotation=FRONT_CAD_FRAME_CHANGE)
         rotations.append(rotation)
-        accelerations.append(acceleration_at_frames(str(STEM) + ".imu.csv", times,
+        accelerations.append(acceleration_at_frames(str(stem) + ".imu.csv", times,
                                                     side, rotation,
                                                     body_frame_rotation=FRONT_CAD_FRAME_CHANGE))
     return rotations, accelerations, initial_poses
@@ -234,6 +240,8 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--recording-stem", type=Path, default=STEM,
+                        help="Input path without .avi, .imu.csv or .frames.csv")
     parser.add_argument("--vision-every-n", type=int, default=3)
     parser.add_argument("--fusion", choices=("ekf", "legacy"), default="ekf",
                         help="Translation estimator; EKF is the default")
@@ -252,20 +260,22 @@ def main():
         parser.error("--vision-every-n must be >= 1")
     if not 1 <= args.max_smoothing_lag_mm <= 100:
         parser.error("--max-smoothing-lag-mm must be between 1 and 100")
-    output = OUTPUT.with_name(OUTPUT.name + f"-n{args.vision_every_n}" +
+    stem = args.recording_stem
+    output_base = stem.with_name(stem.name + "-color-templates")
+    output = output_base.with_name(output_base.name + f"-n{args.vision_every_n}" +
                               ("-ekf" if args.fusion == "ekf" else "") +
                               ("-area" if args.adaptive_color else "") +
                               ("-twotone" if args.match_mode == "two_tone" else "") +
                               ("-smooth" if args.position_smoothing else "") +
                               (f"-first{args.max_frames}" if args.max_frames else ""))
-    times = np.loadtxt(str(STEM) + ".frames.csv", delimiter=",", skiprows=1)[:, 1]
+    times = np.loadtxt(str(stem) + ".frames.csv", delimiter=",", skiprows=1)[:, 1]
     if args.max_frames:
         times = times[:args.max_frames]
-    rotations, accelerations, initial_poses = prepare_imu(times)
+    rotations, accelerations, initial_poses = prepare_imu(times, stem)
     banks = []
     for side in ("left", "right"):
         banks.append(ColorTemplateBank.load(f"models/{side}_color_templates.npz"))
-    capture = cv2.VideoCapture(str(STEM) + ".avi")
+    capture = cv2.VideoCapture(str(stem) + ".avi")
     width, height = int(capture.get(3)), int(capture.get(4))
     fps = capture.get(cv2.CAP_PROP_FPS)
     writer = cv2.VideoWriter(str(output) + ".mp4",
