@@ -21,6 +21,8 @@
 
 ## 画像処理の間引き
 
+現在のCAD照合で投影する外形・部品境界・正面の陰影の例は [テンプレート一覧](images/current-matching-templates.png) に示す。`python render_matching_templates.py` で元のCADから再生成できる。青は外形、緑は可視と判定した部品境界。横・肩ボタン向きの灰色は形状を見やすくするための表示色で、陰影照合の入力ではない。部品境界は18部品の投影輪郭であり、全三角形のワイヤーフレームではない。テンプレートは姿勢ごとに投影され、固定画像のLUTは現在使っていない。
+
 ```powershell
 python imu_guided_match.py --vision-every-n 3
 python render_translation_fusion.py --vision-every-n 3
