@@ -61,8 +61,9 @@ def load_shaded_mesh(glb_path, side):
                       np.concatenate(colors).astype(np.float32))
 
 
-def render_shaded(mesh, rvec, tvec, camera_matrix, distortion, region):
-    """Render a BGR shaded template and coverage mask into (x,y,w,h)."""
+def render_shaded(mesh, rvec, tvec, camera_matrix, distortion, region,
+                  lighting=True):
+    """Render a BGR CAD template and coverage mask into (x,y,w,h)."""
     x0, y0, width, height = region
     image = np.zeros((height, width, 3), np.uint8)
     mask = np.zeros((height, width), np.uint8)
@@ -85,14 +86,17 @@ def render_shaded(mesh, rvec, tvec, camera_matrix, distortion, region):
              (x_max >= 0) & (x_min < width) & (y_max >= 0) & (y_min < height))
     indices = np.flatnonzero(valid)
     indices = indices[np.argsort(z[indices].mean(axis=1))[::-1]]
-    light = np.array([-.35, -.5, -1.], float)
-    light /= np.linalg.norm(light)
-    visible_points = camera_points[mesh.faces[indices]]
-    normals = np.cross(visible_points[:, 1] - visible_points[:, 0],
-                       visible_points[:, 2] - visible_points[:, 0])
-    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-9)
-    shade = .32 + .68 * np.maximum(0., normals @ light)
-    colors = np.clip(mesh.albedo_bgr[indices] * shade[:, None], 0, 255).astype(np.uint8)
+    if lighting:
+        light = np.array([-.35, -.5, -1.], float)
+        light /= np.linalg.norm(light)
+        visible_points = camera_points[mesh.faces[indices]]
+        normals = np.cross(visible_points[:, 1] - visible_points[:, 0],
+                           visible_points[:, 2] - visible_points[:, 0])
+        normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-9)
+        shade = .32 + .68 * np.maximum(0., normals @ light)
+        colors = np.clip(mesh.albedo_bgr[indices] * shade[:, None], 0, 255).astype(np.uint8)
+    else:
+        colors = np.clip(mesh.albedo_bgr[indices], 0, 255).astype(np.uint8)
     for local_index, index in enumerate(indices):
         color = tuple(int(v) for v in colors[local_index])
         polygon = np.round(triangles[index]).astype(np.int32)

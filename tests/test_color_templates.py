@@ -1,0 +1,56 @@
+import cv2
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+from tracker.color_template_bank import ColorTemplateBank, build_bank
+from tracker.color_template_match import (fit_color_template, template_affine)
+from tracker.shaded_render import ShadedMesh, render_shaded
+
+
+def test_flat_color_bank_roundtrip_and_synthetic_shift(tmp_path):
+    body = np.array([[-.04, -.06, 0], [.04, -.06, 0],
+                     [.04, .06, 0], [-.04, .06, 0]])
+    button = np.array([[-.012, -.015, -.002], [.012, -.015, -.002],
+                       [.012, .015, -.002], [-.012, .015, -.002]])
+    mesh = ShadedMesh(np.vstack((body, button)).astype(np.float32),
+                      np.array([[0, 1, 2], [0, 2, 3],
+                                [4, 5, 6], [4, 6, 7]]),
+                      np.array([[115, 45, 120], [115, 45, 120],
+                                [20, 20, 20], [20, 20, 20]], np.float32))
+    camera = np.array([[300., 0, 160.], [0, 300., 120.], [0, 0, 1.]])
+    bank = build_bank(mesh, camera, subdivisions=1, size=128,
+                      reference_depth=.6)
+    path = tmp_path / "flat_color.npz"
+    bank.save(path)
+    bank = ColorTemplateBank.load(path, mesh)
+    rotation = Rotation.from_euler("x", 180, degrees=True).as_matrix()
+    template_id, roll, _ = bank.nearest(rotation, 1)[0]
+    assert np.count_nonzero(bank.masks[template_id]) > 100
+    center = np.array([172., 115.])
+    affine = template_affine(128, center, 1., roll)
+    image = cv2.warpAffine(bank.images[template_id], affine, (320, 240))
+    mask = cv2.warpAffine(bank.masks[template_id], affine, (320, 240))
+    contour = max(cv2.findContours(mask, cv2.RETR_EXTERNAL,
+                                   cv2.CHAIN_APPROX_SIMPLE)[0], key=cv2.contourArea)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    distance = cv2.distanceTransform(255-cv2.Canny(gray, 35, 95),
+                                     cv2.DIST_L2, 3)
+    prior = np.r_[Rotation.from_matrix(rotation).as_rotvec(),
+                  [0., 0., .6]]
+    fit = fit_color_template(contour, bank, rotation, camera, np.zeros(5),
+                             image, distance, prior)
+    assert fit is not None
+    assert fit[2] < 5 and fit[3] > .8
+    assert np.linalg.norm(fit[0][3:5]-[.024, -.01]) < .025
+
+
+def test_flat_render_preserves_material_colors():
+    mesh = ShadedMesh(np.array([[-.02, -.02, 0], [.02, -.02, 0],
+                                [.02, .02, 0], [-.02, .02, 0]], np.float32),
+                      np.array([[0, 1, 2], [0, 2, 3]]),
+                      np.array([[115, 45, 120], [115, 45, 120]], np.float32))
+    camera = np.array([[300., 0, 64.], [0, 300., 64.], [0, 0, 1.]])
+    image, mask = render_shaded(mesh, np.zeros(3), [0, 0, .6], camera,
+                                np.zeros(5), (0, 0, 128, 128), lighting=False)
+    assert mask[64, 64] == 255
+    assert np.array_equal(image[64, 64], [115, 45, 120])

@@ -1,5 +1,16 @@
 # Joy-Con Markerless 6DoF Tracker — optical prototype
 
+## 色付きCADテンプレート実験ブランチ
+
+この `experiment/color-cad-templates` ブランチでは、光源による陰影計算を使わず、左右Joy-Conの材質色を持つCADを全周162視点ずつ事前レンダリングします。IMU姿勢で視点候補を絞り、カメラ画像の色とエッジを照合します。可視エッジ版は比較用に残し、こちらを実験経路として使います。
+
+```powershell
+.\.venv\Scripts\python.exe models\build_color_template_bank.py
+.\.venv\Scripts\python.exe color_template_trial.py --vision-every-n 1
+```
+
+事前生成済みの `models/left_color_templates.npz` と `models/right_color_templates.npz` があれば、初回コマンドは不要です。結果は `recordings/*-color-templates-n1.mp4` と同名CSV・`.metrics.json` に保存します。詳細と比較の制限は [色付きテンプレート方式](docs/color_template_branch.md) を参照してください。
+
 ## 可視エッジテンプレートによる録画試験
 
 ```powershell
