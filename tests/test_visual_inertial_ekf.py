@@ -44,6 +44,17 @@ def test_long_loss_remains_finite_and_reacquires_ray():
     assert .35 <= filt.position[2] <= 1.05
     assert filt.status(10.) == "IMU_LOST"
     for attempt in range(2):
-        assert not filt.reacquire_ray(10., [.3, .1])
-    assert filt.reacquire_ray(10., [.3, .1])
+        assert not filt.reacquire_ray(10.+attempt*.03, [.3, .1])
+    assert filt.reacquire_ray(10.06, [.3, .1])
     np.testing.assert_allclose(filt.position[:2]/filt.position[2], [.3, .1])
+
+
+def test_reacquisition_requires_distinct_recent_frames():
+    filt = VisualInertialEKF([0, 0, .7])
+    for _ in range(5):
+        assert not filt.reacquire_ray(1., [.3, .1])
+    assert not filt.reacquire_ray(1.03, [.3, .1])
+    # A long gap discards earlier sightings.
+    assert not filt.reacquire_ray(2., [.3, .1])
+    assert not filt.reacquire_ray(2.03, [.3, .1])
+    assert filt.reacquire_ray(2.06, [.3, .1])

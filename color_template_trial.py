@@ -1,4 +1,4 @@
-"""Threaded recorded Joy-Con tracker using precomputed flat-color CAD views."""
+"""Threaded recorded Joy-Con tracker with exact or stored-view CAD matching."""
 
 import argparse
 import csv
@@ -24,6 +24,8 @@ from tracker.orientation_anchor import VisualOrientationAnchor
 from tracker.output_smoothing import AdaptivePositionSmoother
 from tracker.translation_filter import TranslationFilter
 from tracker.two_tone import camera_two_tone
+from tracker.shaded_render import load_shaded_mesh
+from tracker.exact_pose_match import pose_hull, align_exact_pose_xy_to_color
 from tracker.visual_inertial_ekf import VisualInertialEKF
 
 
@@ -142,7 +144,7 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                     else:
                         contours.sort(key=cv2.contourArea, reverse=True)
                     for contour in contours[:2]:
-                        fit = fit_color_template(contour, banks[side], orientation,
+                        fit = fit_color_template(contour, banks[side], raw_imu,
                                                  K, DIST, panel, edge_distance,
                                                  previous=previous[side],
                                                  adaptive_color=adaptive_color,
@@ -204,11 +206,15 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                     pose, template_id, score, support, view_error, roll_deg, coverage = candidate
                     rvec = pose[:3]
                     previous[side] = pose
-                    if fusion == "legacy" and support >= .9 and score < 4 and status != "REINIT_2D":
+                    if support >= .9 and score < 4 and status != "REINIT_2D":
                         anchors[side].update(timestamp, raw_imu,
                                              Rotation.from_rotvec(rvec).as_matrix())
                 else:
                     template_id, roll_deg, view_error = banks[side].nearest(orientation, 1)[0]
+                    if getattr(banks[side], 'mesh', None) is not None:
+                        template_id, roll_deg = -1, 0.
+                        view_error = float(np.rad2deg((Rotation.from_matrix(orientation) *
+                                                       Rotation.from_matrix(raw_imu).inv()).magnitude()))
                     score = support = coverage = None
                     rvec = Rotation.from_matrix(orientation).as_rotvec()
                     if position is not None and contours:
@@ -220,22 +226,37 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                             pose = np.r_[rvec, position]
                             center = cv2.projectPoints(np.zeros((1, 3)),
                                 rvec, position, K, DIST)[0].ravel()
-                            hull = projected_template_hull(
-                                banks[side], template_id, roll_deg, center, position[2])
+                            hull = (pose_hull(banks[side].mesh, pose, K, DIST)
+                                    if getattr(banks[side], 'mesh', None) is not None else
+                                    projected_template_hull(banks[side], template_id,
+                                                            roll_deg, center, position[2]))
                             aligned, shift_px = align_pose_xy_to_color(
                                 pose, hull, contour, K, DIST)
-                            if 0 < shift_px <= 100:
+                            exact = getattr(banks[side], 'mesh', None) is not None
+                            if exact:
+                                alignment = align_exact_pose_xy_to_color(
+                                    banks[side].mesh, pose, contour, K, DIST)
+                                aligned, shift_px = (alignment if alignment is not None
+                                                     else (pose, 0.))
+                            if shift_px > 0 and (exact or shift_px <= 100):
                                 if fusion == "ekf":
-                                    ray_ok = ekfs[side].update_ray(timestamp,
+                                    ray_ok = shift_px <= 100 and ekfs[side].update_ray(timestamp,
                                         aligned[3:5]/aligned[5], 18.,
                                         focal_px=(K[0, 0]+K[1, 1])/2)
                                     if ray_ok:
                                         position = ekfs[side].position
                                         status = "COLOR_ONLY"
+                                    elif (exact and len(contours) == 1 and
+                                          timestamp-ekfs[side].last_visual_s > .25 and
+                                          ekfs[side].reacquire_ray(timestamp,
+                                              aligned[3:5]/aligned[5])):
+                                        position = ekfs[side].position
+                                        status = "COLOR_REINIT"
                                 else:
-                                    position = filters[side].correct_xy_from_color(
-                                        timestamp, aligned[3:5])
-                                    status = "COLOR_ONLY"
+                                    if shift_px <= 100:
+                                        position = filters[side].correct_xy_from_color(
+                                            timestamp, aligned[3:5])
+                                        status = "COLOR_ONLY"
                     if position is not None:
                         previous[side] = np.r_[rvec, position]
                 if fusion == "ekf" and position is not None:
@@ -287,6 +308,8 @@ def main():
     parser.add_argument("--show", action="store_true", help="Display the recorded test live")
     parser.add_argument("--brightness-gain", type=float, default=2.,
                         help="Display and color-template brightness: 1=off, 2=default, 5=old")
+    parser.add_argument("--pose-mode", choices=("exact", "legacy"), default="exact",
+                        help="Exact perspective CAD fitting, or old 2D template approximation")
     args = parser.parse_args()
     if args.vision_every_n < 1:
         parser.error("--vision-every-n must be >= 1")
@@ -297,6 +320,7 @@ def main():
     stem = args.recording_stem
     output_base = stem.with_name(stem.name + "-color-templates")
     output = output_base.with_name(output_base.name + f"-n{args.vision_every_n}" +
+                              ("-exact" if args.pose_mode == "exact" else "") +
                               ("-ekf" if args.fusion == "ekf" else "") +
                               ("-area" if args.adaptive_color else "") +
                               ("-twotone" if args.match_mode == "two_tone" else "") +
@@ -308,7 +332,10 @@ def main():
     rotations, accelerations, initial_poses, anchor_frame = prepare_imu(times, stem)
     banks = []
     for side in ("left", "right"):
-        banks.append(ColorTemplateBank.load(f"models/{side}_color_templates.npz"))
+        bank = ColorTemplateBank.load(f"models/{side}_color_templates.npz")
+        if args.pose_mode == "exact":
+            bank.mesh = load_shaded_mesh("models/switch.glb", side)
+        banks.append(bank)
     capture = cv2.VideoCapture(str(stem) + ".avi")
     width, height = int(capture.get(3)), int(capture.get(4))
     fps = capture.get(cv2.CAP_PROP_FPS)
@@ -384,7 +411,9 @@ def main():
                     for endpoint, axis_color in zip(axes[1:],
                             ((0, 0, 255), (0, 255, 0), (255, 80, 0))):
                         cv2.arrowedLine(panel, axes[0], endpoint, axis_color, 2)
-                label = f'{"LR"[side]} {status} template {template_id}'
+                label = (f'{"LR"[side]} {status} CAD / IMU delta {view_error:.1f} deg'
+                         if args.pose_mode == "exact" else
+                         f'{"LR"[side]} {status} template {template_id}')
                 cv2.putText(panel, label, (width-470, 47+side*55),
                             cv2.FONT_HERSHEY_SIMPLEX, .6, (255, 255, 255), 2)
                 if position is not None:
@@ -431,6 +460,7 @@ def main():
                "fusion": args.fusion,
                "adaptive_color": args.adaptive_color,
                "brightness_gain": args.brightness_gain,
+               "pose_mode": args.pose_mode,
                "match_mode": args.match_mode,
                "vision_every_n": args.vision_every_n,
                "position_smoothing": args.position_smoothing,

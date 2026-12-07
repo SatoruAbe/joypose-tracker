@@ -95,6 +95,10 @@ def fit_color_template(contour, bank, imu_rotation, camera, distortion,
                        frame, edge_distance, previous=None,
                        adaptive_color=False, match_mode="color", _recovery=False):
     """Fit view, depth and image-plane center; return pose and match evidence."""
+    if getattr(bank, 'mesh', None) is not None:
+        from .exact_pose_match import fit_exact_pose
+        return fit_exact_pose(contour, bank.mesh, imu_rotation, camera, distortion,
+                              frame, edge_distance, previous, match_mode)
     if len(bank.images) == 0:
         return None
     x, y, w, h = cv2.boundingRect(contour)
@@ -198,6 +202,10 @@ def projected_template_hull(bank, template_id, roll_deg, center, depth):
 def draw_color_template(frame, bank, template_id, roll_deg, pose, camera,
                         distortion, opacity=.6, render_mode="color"):
     """Overlay the CAD view, using the two-tone classes when matched that way."""
+    if getattr(bank, 'mesh', None) is not None:
+        from .exact_pose_match import draw_exact_pose
+        return draw_exact_pose(frame, bank.mesh, pose, camera, distortion,
+                               opacity, render_mode)
     center = cv2.projectPoints(np.zeros((1, 3)), pose[:3], pose[3:],
                                camera, distortion)[0].ravel()
     matrix = template_affine(bank.images.shape[1], center,

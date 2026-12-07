@@ -25,6 +25,7 @@ class VisualInertialEKF:
         self.last_rejection = None
         self._reacquire_ray = None
         self._reacquire_count = 0
+        self._reacquire_time_s = None
 
     @property
     def position(self):
@@ -114,6 +115,7 @@ class VisualInertialEKF:
             self.last_visual_s = float(time_s)
             self._reacquire_ray = None
             self._reacquire_count = 0
+            self._reacquire_time_s = None
         return accepted
 
     def reacquire_ray(self, time_s, ray):
@@ -121,6 +123,14 @@ class VisualInertialEKF:
         ray = np.asarray(ray, float)
         if ray.shape != (2,) or not np.isfinite(ray).all():
             return False
+        # Multiple fallback paths can propose a ray in the same frame. These
+        # are one observation, not independent evidence for reacquisition.
+        if self._reacquire_time_s is not None and time_s <= self._reacquire_time_s:
+            return False
+        if self._reacquire_time_s is not None and time_s-self._reacquire_time_s > .5:
+            self._reacquire_count = 0
+            self._reacquire_ray = None
+        self._reacquire_time_s = float(time_s)
         if (self._reacquire_ray is not None and
                 np.linalg.norm(ray-self._reacquire_ray) < .08):
             self._reacquire_count += 1

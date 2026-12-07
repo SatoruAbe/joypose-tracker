@@ -29,5 +29,9 @@ class VisualOrientationAnchor:
         if step_deg > self.max_step_deg:
             step *= self.max_step_deg / step_deg
         self.correction = Rotation.from_rotvec(step) * self.correction
+        correction = self.correction.as_rotvec()
+        norm = np.linalg.norm(correction)
+        if norm > np.deg2rad(5.):
+            self.correction = Rotation.from_rotvec(correction*np.deg2rad(5.)/norm)
         self.last_update_s = time_s
         return True, angle_deg

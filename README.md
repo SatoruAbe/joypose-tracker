@@ -2,7 +2,7 @@
 
 ## 色付きCADテンプレート実験ブランチ
 
-この `experiment/color-cad-templates` ブランチでは、光源による陰影計算を使わず、左右Joy-Conの材質色を持つCADを全周162視点ずつ事前レンダリングします。IMU姿勢で視点候補を絞り、カメラ画像の色とエッジを照合します。可視エッジ版は比較用に残し、こちらを実験経路として使います。
+この `experiment/color-cad-templates` ブランチでは、光源による陰影計算を使わず、左右Joy-Conの材質色または2色化した可視エッジを照合します。現在の既定 `--pose-mode exact` は、実際の3D姿勢でCADを透視投影し、IMUから合計5度以内で姿勢と位置を探索します。照合と表示に同じCAD・カメラ座標系を使います。以前の全周162視点の2Dテンプレート照合は `--pose-mode legacy` で比較できます。直接投影は重く、実時間動作は未達成です。修正内容と検証は [CADと出力姿勢の一致](docs/exact_pose_matching.md) を参照してください。
 
 ```powershell
 .\.venv\Scripts\python.exe models\build_color_template_bank.py
@@ -12,7 +12,7 @@
 .\.venv\Scripts\python.exe color_template_trial.py --vision-every-n 1 --match-mode two_tone
 ```
 
-事前生成済みの `models/left_color_templates.npz` と `models/right_color_templates.npz` があれば、初回コマンドは不要です。既定の位置融合はEKFで、結果は `recordings/*-color-templates-n1-ekf.mp4` と同名CSV・`.metrics.json` に保存します。`--fusion legacy` で従来の位置フィルターと比較できます。`--position-smoothing` は出力表示だけの追加平滑化です。`--match-mode two_tone` は筐体を白、近接する暗い部分を灰色にしたエッジ照合試験です。方式と制限は [色付きテンプレート方式](docs/color_template_branch.md)、[画像・IMU融合](docs/visual_inertial_fusion.md)、[2色エッジ試験](docs/two_tone_edge_trial.md) を参照してください。
+事前生成済みの `models/left_color_templates.npz` と `models/right_color_templates.npz` があれば、初回コマンドは不要です。既定の位置融合はEKFで、結果は `recordings/*-color-templates-n1-exact-ekf.mp4` と同名CSV・`.metrics.json` に保存します。`--fusion legacy` で従来の位置フィルターと比較できます。`--position-smoothing` は出力表示だけの追加平滑化です。`--match-mode two_tone` は筐体を白、近接する暗い部分を灰色にしたエッジ照合試験です。方式と制限は [色付きテンプレート方式](docs/color_template_branch.md)、[画像・IMU融合](docs/visual_inertial_fusion.md)、[2色エッジ試験](docs/two_tone_edge_trial.md) を参照してください。
 
 ## 可視エッジテンプレートによる録画試験
 
