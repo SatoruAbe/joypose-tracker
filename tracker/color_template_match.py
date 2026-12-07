@@ -93,7 +93,7 @@ def score_shifts(edge_base, color_base, colors, shifts, frame, edge_distance,
 
 def fit_color_template(contour, bank, imu_rotation, camera, distortion,
                        frame, edge_distance, previous=None,
-                       adaptive_color=False, match_mode="color"):
+                       adaptive_color=False, match_mode="color", _recovery=False):
     """Fit view, depth and image-plane center; return pose and match evidence."""
     if len(bank.images) == 0:
         return None
@@ -138,16 +138,43 @@ def fit_color_template(contour, bank, imu_rotation, camera, distortion,
                 color_base = transform_points(color_points, matrix)
                 scores = score_shifts(edge_base, color_base, colors, shifts,
                                       frame, edge_distance, color_weight)
-                choice = int(np.argmin(scores))
-                score = float(scores[choice] + .004*abs(z-depth)*1000)
-                if np.isfinite(score) and (best is None or score < best[0]):
-                    best = (score, template_id, roll_deg, view_error,
-                            z, center + shifts[choice], visible_fraction)
+                # A CAD center can be displaced from a partly visible color
+                # patch, but it cannot be arbitrarily far from that patch.
+                max_offset_px = min(220., max(80., .075*camera[0, 0]/z))
+                trial_centers = center + shifts
+                scores[np.linalg.norm(trial_centers-color_center, axis=1) >
+                       max_offset_px] = np.inf
+                for choice in np.argsort(scores)[:12]:
+                    score = float(scores[choice] + .004*abs(z-depth)*1000)
+                    if not np.isfinite(score) or (best is not None and score >= best[0]):
+                        break
+                    trial_center = trial_centers[choice]
+                    hull = projected_template_hull(bank, template_id, roll_deg,
+                                                   trial_center, z)
+                    support = color_support(hull, contour, margin_px=12)
+                    if support >= .8:
+                        best = (score, template_id, roll_deg, view_error,
+                                z, trial_center, visible_fraction, support)
+                        break
     if best is None:
+        if previous is not None and not _recovery:
+            recovered = []
+            for offset in (-.105, .105):
+                widened = np.asarray(previous, dtype=float).copy()
+                widened[5] = np.clip(depth + offset, .3, 1.5)
+                widened[3:5] *= widened[5]/depth
+                result = fit_color_template(
+                    contour, bank, imu_rotation, camera, distortion,
+                    frame, edge_distance, previous=widened,
+                    adaptive_color=adaptive_color, match_mode=match_mode,
+                    _recovery=True)
+                if result is not None:
+                    recovered.append(result)
+            if recovered:
+                return min(recovered, key=lambda result:
+                           result[2] + .004*abs(result[0][5]-depth)*1000)
         return None
-    score, template_id, roll_deg, view_error, z, center, visible_fraction = best
-    hull = projected_template_hull(bank, template_id, roll_deg, center, z)
-    support = color_support(hull, contour, margin_px=12)
+    score, template_id, roll_deg, view_error, z, center, visible_fraction, support = best
     ray = cv2.undistortPoints(np.asarray(center, np.float32).reshape(1, 1, 2),
                               camera, distortion).ravel()
     pose = np.r_[Rotation.from_matrix(imu_rotation).as_rotvec(), ray*z, z]

@@ -46,6 +46,15 @@ def test_flat_color_bank_roundtrip_and_synthetic_shift(tmp_path):
     assert np.linalg.norm(fit[0][3:5]-[.024, -.01]) < .025
     assert 0 < fit[6] <= 1
 
+    far_depth_prior = prior.copy()
+    far_depth_prior[5] = .85
+    recovered = fit_color_template(contour, bank, rotation, camera,
+                                   np.zeros(5), image, distance,
+                                   far_depth_prior)
+    assert recovered is not None
+    assert recovered[3] >= .8
+    assert recovered[0][5] < far_depth_prior[5]
+
     # Partial shell visibility must lower color confidence without changing
     # camera distance or treating pixel area as a fixed threshold.
     half_mask = mask.copy()

@@ -1,7 +1,8 @@
 import cv2
 import numpy as np
 
-from tracker.color_constraint import (purple_region, align_pose_xy_to_color,
+from tracker.color_constraint import (purple_region, purple_candidates,
+                                      align_pose_xy_to_color,
                                       projection_contains_color, color_outside_distances,
                                       purple_mask, yellow_mask, color_search_roi)
 from tracker.translation_filter import TranslationFilter
@@ -45,6 +46,17 @@ def test_yellow_hue_gate_rejects_skin_like_color():
     mask = yellow_mask(frame)
     assert mask[40:80, 40:80].mean() > .95
     assert mask[40:80, 160:200].mean() == 0
+
+
+def test_purple_candidates_keep_occluded_shell_but_reject_thin_clothing_mark():
+    frame = np.zeros((240, 320, 3), np.uint8)
+    shell = np.array([[30, 30], [110, 30], [110, 65], [65, 65],
+                      [65, 105], [30, 105]], np.int32)
+    cv2.fillPoly(frame, [shell], (200, 50, 180))
+    cv2.rectangle(frame, (170, 150), (245, 169), (200, 50, 180), -1)
+    boxes = [cv2.boundingRect(c) for c in purple_candidates(frame)]
+    assert any(x < 120 and w >= 75 for x, y, w, h in boxes)
+    assert all(x < 120 for x, y, w, h in boxes)
 
 
 def test_purple_region_prefers_nearby_controller_over_larger_background():

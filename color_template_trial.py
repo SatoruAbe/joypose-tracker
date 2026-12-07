@@ -32,11 +32,17 @@ STEM = Path("recordings/joycon-test-20261207-005722")
 
 def color_candidates(frame, side):
     if side == 0:
-        return purple_candidates(frame)
-    mask = yellow_mask(frame)
-    return [c for c in cv2.findContours(mask, cv2.RETR_EXTERNAL,
-                                        cv2.CHAIN_APPROX_SIMPLE)[0]
-            if cv2.contourArea(c) > 200 and min(cv2.boundingRect(c)[2:]) >= 8]
+        contours = purple_candidates(frame)
+    else:
+        mask = yellow_mask(frame)
+        contours = [c for c in cv2.findContours(mask, cv2.RETR_EXTERNAL,
+                                                cv2.CHAIN_APPROX_SIMPLE)[0]
+                    if cv2.contourArea(c) > 200 and
+                    min(cv2.boundingRect(c)[2:]) >= 20]
+    if not contours:
+        return []
+    largest_area = max(cv2.contourArea(c) for c in contours)
+    return [c for c in contours if cv2.contourArea(c) >= .35*largest_area]
 
 
 def prepare_imu(times, stem=STEM):
@@ -77,7 +83,10 @@ def prepare_imu(times, stem=STEM):
 def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                 initial_poses, vision_every_n, smooth_positions,
                 max_smoothing_lag_mm, fusion, adaptive_color, match_mode,
-                anchor_frame, anchor_time):
+                anchor_frame, anchor_time, brightness_gain):
+    values = np.arange(256, dtype=np.float32)
+    brightness_lut = np.uint8(np.rint(
+        255*brightness_gain*values/(255+(brightness_gain-1)*values)))
     filters = [TranslationFilter(min_radius_m=.1, max_radius_m=.1,
                                  max_depth_innovation_m=.025,
                                  center_accel_scale=.3,
@@ -100,10 +109,10 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                 break
             index, timestamp, frame = item
             started = time.perf_counter()
-            panel = cv2.LUT(frame, np.uint8(255*5*np.arange(256.)/(255+4*np.arange(256.))))
+            panel = cv2.LUT(frame, brightness_lut)
             if index >= anchor_frame:
                 if match_mode == "two_tone":
-                    labels = camera_two_tone(panel)
+                    labels = camera_two_tone(frame)
                     camera_edges = cv2.Canny(labels, 50, 150)
                 else:
                     gray = cv2.cvtColor(panel, cv2.COLOR_BGR2GRAY)
@@ -124,7 +133,7 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                 candidate = None
                 contours = []
                 if (index-anchor_frame) % vision_every_n == 0:
-                    contours = color_candidates(panel, side)
+                    contours = color_candidates(frame, side)
                     if previous[side] is not None:
                         centre = cv2.projectPoints(np.zeros((1, 3)),
                             previous[side][:3], previous[side][3:], K, DIST)[0].ravel()
@@ -141,7 +150,7 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                         if fit is None:
                             continue
                         pose, template_id, score, support, view_error, roll_deg, coverage = fit
-                        if score > 8 or support < .55:
+                        if score > 8 or support < .8:
                             continue
                         rank = score-support+(2*(1-coverage) if adaptive_color else 0)
                         previous_rank = (np.inf if candidate is None else
@@ -173,9 +182,11 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                                 candidate[2] < 5.):
                             reacquired = ekf.reacquire_ray(timestamp,
                                 measured[:2]/measured[2])
+                        depth_tolerance = (.15 if candidate[6] >= .5 and
+                                           candidate[2] <= 6. else .025)
                         if (ray_ok and candidate[3] >= .8 and
                                 (not adaptive_color or candidate[6] >= .5) and
-                                abs(measured[2]-ekf.position[2]) <= .025):
+                                abs(measured[2]-ekf.position[2]) <= depth_tolerance):
                             depth_ok = ekf.update_depth(timestamp, measured[2],
                                 sigma_m=.06+.04*quality)
                     position = ekf.position
@@ -200,11 +211,12 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                     template_id, roll_deg, view_error = banks[side].nearest(orientation, 1)[0]
                     score = support = coverage = None
                     rvec = Rotation.from_matrix(orientation).as_rotvec()
-                    if side == 0 and position is not None and contours:
+                    if position is not None and contours:
                         # A small visible shell patch can still constrain the
                         # image-plane position when CAD edge scoring fails.
                         contour = contours[0]
-                        if cv2.contourArea(contour) >= 600:
+                        min_fallback_area = 600 if side == 0 else 1200
+                        if cv2.contourArea(contour) >= min_fallback_area:
                             pose = np.r_[rvec, position]
                             center = cv2.projectPoints(np.zeros((1, 3)),
                                 rvec, position, K, DIST)[0].ravel()
@@ -273,11 +285,15 @@ def main():
     parser.add_argument("--max-smoothing-lag-mm", type=float, default=12.,
                         help="Maximum allowed output distance from raw XYZ")
     parser.add_argument("--show", action="store_true", help="Display the recorded test live")
+    parser.add_argument("--brightness-gain", type=float, default=2.,
+                        help="Display and color-template brightness: 1=off, 2=default, 5=old")
     args = parser.parse_args()
     if args.vision_every_n < 1:
         parser.error("--vision-every-n must be >= 1")
     if not 1 <= args.max_smoothing_lag_mm <= 100:
         parser.error("--max-smoothing-lag-mm must be between 1 and 100")
+    if not 1 <= args.brightness_gain <= 5:
+        parser.error("--brightness-gain must be between 1 and 5")
     stem = args.recording_stem
     output_base = stem.with_name(stem.name + "-color-templates")
     output = output_base.with_name(output_base.name + f"-n{args.vision_every_n}" +
@@ -325,7 +341,8 @@ def main():
               initial_poses, args.vision_every_n,
               args.position_smoothing, args.max_smoothing_lag_mm,
               args.fusion, args.adaptive_color, args.match_mode,
-              anchor_frame, float(times[anchor_frame])), daemon=True)
+              anchor_frame, float(times[anchor_frame]),
+              args.brightness_gain), daemon=True)
     processing_start = time.perf_counter()
     processed_frames = 0
     reader.start()
@@ -413,6 +430,7 @@ def main():
                "anchor_time_s": float(times[anchor_frame]),
                "fusion": args.fusion,
                "adaptive_color": args.adaptive_color,
+               "brightness_gain": args.brightness_gain,
                "match_mode": args.match_mode,
                "vision_every_n": args.vision_every_n,
                "position_smoothing": args.position_smoothing,

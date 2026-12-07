@@ -4,8 +4,8 @@ import cv2
 import numpy as np
 
 
-PURPLE_HSV_LOW = (132, 90, 25)
-PURPLE_HSV_HIGH = (150, 255, 255)
+PURPLE_HSV_LOW = (134, 90, 25)
+PURPLE_HSV_HIGH = (149, 255, 255)
 YELLOW_HSV_LOW = (17, 90, 30)
 YELLOW_HSV_HIGH = (33, 255, 255)
 
@@ -38,10 +38,10 @@ def purple_candidates(brightened_bgr):
     for contour in contours:
         area = cv2.contourArea(contour)
         x, y, w, h = cv2.boundingRect(contour)
-        # A tilted controller has a sparse axis-aligned box. Convexity is a
-        # better guard against scattered purple noise and partial occlusion.
+        # Edge-on and hand-occluded shells can be concave. Reject thin
+        # clothing marks by their short side instead of requiring convexity.
         solidity = area / max(cv2.contourArea(cv2.convexHull(contour)), 1)
-        if area >= 200 and min(w, h) >= 8 and max(w, h) < 320 and solidity >= .60:
+        if area >= 200 and min(w, h) >= 25 and max(w, h) < 320 and solidity >= .45:
             candidates.append((area, contour))
     return [contour for _, contour in sorted(candidates, key=lambda item: item[0],
                                             reverse=True)]
