@@ -1,5 +1,16 @@
 # Joy-Con Markerless 6DoF Tracker — optical prototype
 
+## 可視エッジテンプレートによる録画試験
+
+```powershell
+python models/build_visible_edge_bank.py --subdivisions 2 --crease-deg 25
+python visible_edge_trial.py --vision-every-n 3
+```
+
+左右CADの全三角形から、二面角が25度以上の稜線、外形、部品境界を選びます。全周162視点ずつのテンプレートを事前生成し、手前の面に隠れた線を深度判定で除きます。照合はIMUに近いテンプレートの可視エッジとカメラのエッジだけを使い、陰影・材質色をスコアに使いません。動画には照合で使った同じ線を描画します。録画入力、姿勢計算ワーカー、表示・動画出力は別スレッドです。生成ファイルは `models/*_visible_edges.npz`、結果は `recordings/*-visible-edges-n3.mp4` と同名CSVです。詳細と制限は [可視エッジ方式](docs/visible_edge_templates.md) を参照してください。
+
+この経路は録画再処理の試験版です。カメラ・Bluetooth IMUのライブ入力を使う実時間版、SteamVR出力、位置・姿勢誤差の実測は未完了です。
+
 現在のIMU予測、画像による定期補正、画像照合の間引き、状態表示と実測値は [追跡方式の説明](docs/tracking_architecture.md) を参照してください。
 
 ## 手による部分遮蔽とCAD包含
