@@ -3,8 +3,10 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from tracker.color_template_bank import ColorTemplateBank, build_bank
-from tracker.color_template_match import (fit_color_template, template_affine)
+from tracker.color_template_match import (fit_color_template, template_affine,
+                                          visible_color_fraction)
 from tracker.shaded_render import ShadedMesh, render_shaded
+from tracker.two_tone import template_two_tone
 
 
 def test_flat_color_bank_roundtrip_and_synthetic_shift(tmp_path):
@@ -42,6 +44,32 @@ def test_flat_color_bank_roundtrip_and_synthetic_shift(tmp_path):
     assert fit is not None
     assert fit[2] < 5 and fit[3] > .8
     assert np.linalg.norm(fit[0][3:5]-[.024, -.01]) < .025
+    assert 0 < fit[6] <= 1
+
+    # Partial shell visibility must lower color confidence without changing
+    # camera distance or treating pixel area as a fixed threshold.
+    half_mask = mask.copy()
+    half_mask[:, :172] = 0
+    partial = max(cv2.findContours(half_mask, cv2.RETR_EXTERNAL,
+                                   cv2.CHAIN_APPROX_SIMPLE)[0], key=cv2.contourArea)
+    partial_fit = fit_color_template(partial, bank, rotation, camera,
+                                      np.zeros(5), image, distance, prior)
+    assert partial_fit is not None
+    assert partial_fit[6] < fit[6]
+
+    tone = template_two_tone(image, mask)
+    tone_distance = cv2.distanceTransform(
+        255-cv2.Canny(tone, 50, 150), cv2.DIST_L2, 3)
+    tone_fit = fit_color_template(contour, bank, rotation, camera,
+                                  np.zeros(5), image, tone_distance, prior,
+                                  match_mode="two_tone")
+    assert tone_fit is not None
+    assert np.linalg.norm(tone_fit[0][3:5]-[.024, -.01]) < .025
+
+
+def test_visible_color_fraction_accounts_for_projection_scale():
+    assert visible_color_fraction(100, 400, 1.) == .25
+    assert visible_color_fraction(100, 400, .5) == 1.
 
 
 def test_flat_render_preserves_material_colors():

@@ -22,6 +22,7 @@ from tracker.imu_orientation import (FRONT_CAD_FRAME_CHANGE, acceleration_at_fra
 from tracker.orientation_anchor import VisualOrientationAnchor
 from tracker.output_smoothing import AdaptivePositionSmoother
 from tracker.translation_filter import TranslationFilter
+from tracker.two_tone import camera_two_tone
 from tracker.visual_inertial_ekf import VisualInertialEKF
 
 
@@ -61,7 +62,7 @@ def prepare_imu(times):
 
 def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                 initial_poses, vision_every_n, smooth_positions,
-                max_smoothing_lag_mm, fusion):
+                max_smoothing_lag_mm, fusion, adaptive_color, match_mode):
     filters = [TranslationFilter(min_radius_m=.1, max_radius_m=.1,
                                  max_depth_innovation_m=.025,
                                  center_accel_scale=.3,
@@ -84,8 +85,12 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
             index, timestamp, frame = item
             started = time.perf_counter()
             panel = cv2.LUT(frame, np.uint8(255*5*np.arange(256.)/(255+4*np.arange(256.))))
-            gray = cv2.cvtColor(panel, cv2.COLOR_BGR2GRAY)
-            camera_edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 35, 95)
+            if match_mode == "two_tone":
+                labels = camera_two_tone(panel)
+                camera_edges = cv2.Canny(labels, 50, 150)
+            else:
+                gray = cv2.cvtColor(panel, cv2.COLOR_BGR2GRAY)
+                camera_edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 35, 95)
             edge_distance = cv2.distanceTransform(255-camera_edges,
                                                    cv2.DIST_L2, 3)
             results = []
@@ -106,15 +111,21 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                     for contour in contours[:2]:
                         fit = fit_color_template(contour, banks[side], orientation,
                                                  K, DIST, panel, edge_distance,
-                                                 previous=previous[side])
+                                                 previous=previous[side],
+                                                 adaptive_color=adaptive_color,
+                                                 match_mode=match_mode)
                         if fit is None:
                             continue
-                        pose, template_id, score, support, view_error, roll_deg = fit
+                        pose, template_id, score, support, view_error, roll_deg, coverage = fit
                         if score > 8 or support < .55:
                             continue
-                        if candidate is None or score-support < candidate[2]-candidate[3]:
+                        rank = score-support+(2*(1-coverage) if adaptive_color else 0)
+                        previous_rank = (np.inf if candidate is None else
+                            candidate[2]-candidate[3]+(2*(1-candidate[6])
+                            if adaptive_color else 0))
+                        if rank < previous_rank:
                             candidate = (pose, template_id, score, support,
-                                         view_error, roll_deg)
+                                         view_error, roll_deg, coverage)
                 measured = candidate[0][3:] if candidate is not None else None
                 if fusion == "ekf":
                     ekf = ekfs[side]
@@ -124,16 +135,22 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                     if candidate is not None:
                         # The CAD fitter obtains XYZ from an image ray and a
                         # weak monocular scale estimate. Treat them separately.
-                        quality = np.clip((candidate[2]/8 + 1-candidate[3])/2,
-                                          0., 1.)
-                        sigma_px = 14. + 16.*quality
+                        quality = (np.clip((candidate[2]/8 + 1-candidate[3] +
+                                            1-candidate[6])/3, 0., 1.) if adaptive_color
+                                   else np.clip((candidate[2]/8 + 1-candidate[3])/2,
+                                                0., 1.))
+                        sigma_px = 14. + 16.*quality + (12.*(1-candidate[6])
+                                                        if adaptive_color else 0.)
                         ray_ok = ekf.update_ray(timestamp,
                             measured[:2]/measured[2], sigma_px,
                             focal_px=(K[0, 0]+K[1, 1])/2)
-                        if not ray_ok and candidate[3] >= .8 and candidate[2] < 5.:
+                        if (not ray_ok and candidate[3] >= .8 and
+                                (not adaptive_color or candidate[6] >= .2) and
+                                candidate[2] < 5.):
                             reacquired = ekf.reacquire_ray(timestamp,
                                 measured[:2]/measured[2])
                         if (ray_ok and candidate[3] >= .8 and
+                                (not adaptive_color or candidate[6] >= .5) and
                                 abs(measured[2]-ekf.position[2]) <= .025):
                             depth_ok = ekf.update_depth(timestamp, measured[2],
                                 sigma_m=.06+.04*quality)
@@ -145,9 +162,11 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                         accelerations[side][index], measured,
                         reacquire_allowed=candidate is not None and
                         candidate[3] >= .65,
-                        depth_allowed=candidate is None or candidate[3] >= .8)
+                        depth_allowed=candidate is None or
+                        (candidate[3] >= .8 and
+                         (not adaptive_color or candidate[6] >= .5)))
                 if candidate is not None and status in ("VISION", "XY_ONLY", "REINIT_2D"):
-                    pose, template_id, score, support, view_error, roll_deg = candidate
+                    pose, template_id, score, support, view_error, roll_deg, coverage = candidate
                     rvec = pose[:3]
                     previous[side] = pose
                     if fusion == "legacy" and support >= .9 and score < 4 and status != "REINIT_2D":
@@ -155,7 +174,7 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                                              Rotation.from_rotvec(rvec).as_matrix())
                 else:
                     template_id, roll_deg, view_error = banks[side].nearest(orientation, 1)[0]
-                    score = support = None
+                    score = support = coverage = None
                     rvec = Rotation.from_matrix(orientation).as_rotvec()
                     if side == 0 and position is not None and contours:
                         # A small visible shell patch can still constrain the
@@ -194,7 +213,7 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                 innovation_nis = (ekfs[side].last_nis if fusion == "ekf"
                                   else None)
                 results.append((status, position, raw_position, rvec, template_id, roll_deg,
-                                score, support, view_error,
+                                score, support, coverage, view_error,
                                 anchors[side].last_update_s,
                                 uncertainty_mm, innovation_nis))
             result = (index, timestamp, panel, results,
@@ -218,6 +237,10 @@ def main():
     parser.add_argument("--vision-every-n", type=int, default=3)
     parser.add_argument("--fusion", choices=("ekf", "legacy"), default="ekf",
                         help="Translation estimator; EKF is the default")
+    parser.add_argument("--adaptive-color", action="store_true",
+                        help="Experimental color score scaled by visible shell area")
+    parser.add_argument("--match-mode", choices=("color", "two_tone"),
+                        default="color", help="Camera/template edge representation")
     parser.add_argument("--max-frames", type=int)
     parser.add_argument("--position-smoothing", action="store_true",
                         help="Smooth output XYZ without changing the matcher state")
@@ -231,6 +254,8 @@ def main():
         parser.error("--max-smoothing-lag-mm must be between 1 and 100")
     output = OUTPUT.with_name(OUTPUT.name + f"-n{args.vision_every_n}" +
                               ("-ekf" if args.fusion == "ekf" else "") +
+                              ("-area" if args.adaptive_color else "") +
+                              ("-twotone" if args.match_mode == "two_tone" else "") +
                               ("-smooth" if args.position_smoothing else "") +
                               (f"-first{args.max_frames}" if args.max_frames else ""))
     times = np.loadtxt(str(STEM) + ".frames.csv", delimiter=",", skiprows=1)[:, 1]
@@ -271,7 +296,7 @@ def main():
         args=(inputs, outputs, stop, banks, rotations, accelerations,
               initial_poses, args.vision_every_n,
               args.position_smoothing, args.max_smoothing_lag_mm,
-              args.fusion), daemon=True)
+              args.fusion, args.adaptive_color, args.match_mode), daemon=True)
     processing_start = time.perf_counter()
     processed_frames = 0
     reader.start()
@@ -279,7 +304,8 @@ def main():
     with open(str(output) + ".csv", "w", newline="") as stream:
         log = csv.writer(stream)
         log.writerow(["frame", "time_s", "side", "status", "template_id",
-                      "roll_deg", "color_score", "color_support", "view_error_deg", "rx", "ry", "rz",
+                      "roll_deg", "color_score", "color_support", "color_area_fraction",
+                      "view_error_deg", "rx", "ry", "rz",
                       "x", "y", "z", "raw_x", "raw_y", "raw_z",
                       "sigma_x_mm", "sigma_y_mm", "sigma_z_mm", "innovation_nis",
                       "anchor_age_s", "pose_ms",
@@ -294,14 +320,15 @@ def main():
             draw_start = time.perf_counter()
             rows_to_log = []
             mode = " + smooth" if args.position_smoothing else ""
-            cv2.putText(panel, f"Flat-color CAD + {args.fusion.upper()}{mode} / image every {args.vision_every_n} frames",
+            cv2.putText(panel, f"CAD + {args.fusion.upper()}{mode} / {args.match_mode} edges / image every {args.vision_every_n} frames",
                         (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .7, (255, 255, 255), 2)
-            for side, (status, position, raw_position, rvec, template_id, roll_deg, score, support,
+            for side, (status, position, raw_position, rvec, template_id, roll_deg, score, support, coverage,
                        view_error, anchor_time, uncertainty_mm, innovation_nis) in enumerate(results):
                 if position is not None:
                     mask = draw_color_template(panel, banks[side], template_id,
                                                roll_deg, np.r_[rvec, position],
-                                               K, DIST)
+                                               K, DIST,
+                                               render_mode=args.match_mode)
                     if status == "IMU_LOST":
                         panel[mask] = cv2.addWeighted(panel[mask], .35,
                             np.tile(np.array([[60, 60, 255]], np.uint8),
@@ -322,6 +349,7 @@ def main():
                                     roll_deg,
                                     score if score is not None else "",
                                     support if support is not None else "",
+                                    coverage if coverage is not None else "",
                                     view_error if view_error is not None else "",
                                     *(rvec if position is not None else ["", "", ""]),
                                     *(position if position is not None else ["", "", ""]),
@@ -353,6 +381,8 @@ def main():
     processing_elapsed_s = time.perf_counter()-processing_start
     metrics = {"frames": processed_frames,
                "fusion": args.fusion,
+               "adaptive_color": args.adaptive_color,
+               "match_mode": args.match_mode,
                "vision_every_n": args.vision_every_n,
                "position_smoothing": args.position_smoothing,
                "max_smoothing_lag_mm": args.max_smoothing_lag_mm,

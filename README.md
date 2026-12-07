@@ -9,9 +9,10 @@
 .\.venv\Scripts\python.exe color_template_trial.py --vision-every-n 1
 .\.venv\Scripts\python.exe color_template_trial.py --vision-every-n 1 --position-smoothing
 .\.venv\Scripts\python.exe color_template_trial.py --vision-every-n 1 --fusion legacy
+.\.venv\Scripts\python.exe color_template_trial.py --vision-every-n 1 --match-mode two_tone
 ```
 
-事前生成済みの `models/left_color_templates.npz` と `models/right_color_templates.npz` があれば、初回コマンドは不要です。既定の位置融合はEKFで、結果は `recordings/*-color-templates-n1-ekf.mp4` と同名CSV・`.metrics.json` に保存します。`--fusion legacy` で従来の位置フィルターと比較できます。`--position-smoothing` は出力表示だけの追加平滑化です。方式と制限は [色付きテンプレート方式](docs/color_template_branch.md) と [画像・IMU融合](docs/visual_inertial_fusion.md) を参照してください。
+事前生成済みの `models/left_color_templates.npz` と `models/right_color_templates.npz` があれば、初回コマンドは不要です。既定の位置融合はEKFで、結果は `recordings/*-color-templates-n1-ekf.mp4` と同名CSV・`.metrics.json` に保存します。`--fusion legacy` で従来の位置フィルターと比較できます。`--position-smoothing` は出力表示だけの追加平滑化です。`--match-mode two_tone` は筐体を白、近接する暗い部分を灰色にしたエッジ照合試験です。方式と制限は [色付きテンプレート方式](docs/color_template_branch.md)、[画像・IMU融合](docs/visual_inertial_fusion.md)、[2色エッジ試験](docs/two_tone_edge_trial.md) を参照してください。
 
 ## 可視エッジテンプレートによる録画試験
 
