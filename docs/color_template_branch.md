@@ -15,6 +15,7 @@
 ```powershell
 .\.venv\Scripts\python.exe models\build_color_template_bank.py
 .\.venv\Scripts\python.exe color_template_trial.py --vision-every-n 1
+.\.venv\Scripts\python.exe color_template_trial.py --vision-every-n 1 --position-smoothing
 .\.venv\Scripts\python.exe -m pytest tests\test_color_templates.py -q
 ```
 
@@ -30,3 +31,9 @@
 | 色付きCAD | 437/451 | 446/451 | 左右0 | 69.89秒 | 154.73 / 211.49ms |
 
 色付きCAD版は紫で7フレーム多く、黄色で3フレーム少なく画像面位置を更新した。これは画像照合の採用数であり、位置・姿勢の正解率ではない。`XY_ONLY` は奥行きの画像更新を保留した状態で、色付きCAD版では紫314、黄色365フレームだった。実時間処理は未達成。結果動画は `recordings/joycon-test-20261207-005722-color-templates-n1.mp4`、同名CSVと`.metrics.json` に保存した。
+
+## 出力位置の履歴平滑化
+
+`--position-smoothing` では、前フレームまでの出力位置と速度から予測した位置に対して、現在の追跡位置を適応的に混ぜる。静止に近い場合は更新を弱め、継続した移動では追従を上げる。1フレームの跳びを抑えるため、出力の移動幅は元の追跡位置の同フレーム移動幅を超えないようにする（停止後の収束用に最大5mmの移動は許す）。元の追跡位置との差は既定で12mm以内とし、`--max-smoothing-lag-mm` で変更できる。過去と現在の情報だけを使い、先読みはしない。平滑化した座標は照合器やIMU融合に戻さない。したがって画像位置更新の成否や状態数は変えず、CSVには平滑化後の `x,y,z` と元の `raw_x,raw_y,raw_z` を別々に記録する。姿勢角と視点テンプレートの切り替えはこのフィルターでは平滑化しない。
+
+同じ451フレームの録画で、平滑化後の最大フレーム間移動は紫30.2→22.0mm、黄色18.0→17.1mm、95百分位は紫8.0→6.5mm、黄色8.9→8.0mm。元の追跡位置との差は両側とも最大12.0mm、95百分位は紫9.3mm、黄色8.3mm。元の追跡座標と状態数は完全一致した。平滑化版の後処理時間は66.47秒で、録画15秒の実時間処理は未達成。比較は真値誤差や表示遅延を測ったものではなく、平滑化による追従遅れの可能性がある。動画は `recordings/joycon-test-20261207-005722-color-templates-n1-smooth.mp4`。

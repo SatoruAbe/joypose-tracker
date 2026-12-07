@@ -20,6 +20,7 @@ from tracker.color_template_match import (draw_color_template, fit_color_templat
 from tracker.imu_orientation import (FRONT_CAD_FRAME_CHANGE, acceleration_at_frames,
                                      cad_front_anchor, orientation_at_frames)
 from tracker.orientation_anchor import VisualOrientationAnchor
+from tracker.output_smoothing import AdaptivePositionSmoother
 from tracker.translation_filter import TranslationFilter
 
 
@@ -58,12 +59,15 @@ def prepare_imu(times):
 
 
 def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
-                initial_poses, vision_every_n):
+                initial_poses, vision_every_n, smooth_positions,
+                max_smoothing_lag_mm):
     filters = [TranslationFilter(min_radius_m=.1, max_radius_m=.1,
                                  max_depth_innovation_m=.025,
                                  center_accel_scale=.3,
                                  continuous_output=True) for _ in range(2)]
     anchors = [VisualOrientationAnchor() for _ in range(2)]
+    smoothers = [AdaptivePositionSmoother(max_lag_m=max_smoothing_lag_mm/1000)
+                 for _ in range(2)]
     previous = [pose.copy() for pose in initial_poses]
     for side in range(2):
         filters[side].step(float(0.), np.zeros(3), initial_poses[side][3:])
@@ -144,7 +148,10 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                                 status = "COLOR_ONLY"
                     if position is not None:
                         previous[side] = np.r_[rvec, position]
-                results.append((status, position, rvec, template_id, roll_deg,
+                raw_position = None if position is None else position.copy()
+                if smooth_positions:
+                    position = smoothers[side].step(timestamp, position)
+                results.append((status, position, raw_position, rvec, template_id, roll_deg,
                                 score, support, view_error,
                                 anchors[side].last_update_s))
             result = (index, timestamp, panel, results,
@@ -167,11 +174,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vision-every-n", type=int, default=3)
     parser.add_argument("--max-frames", type=int)
+    parser.add_argument("--position-smoothing", action="store_true",
+                        help="Smooth output XYZ without changing the matcher state")
+    parser.add_argument("--max-smoothing-lag-mm", type=float, default=12.,
+                        help="Maximum allowed output distance from raw XYZ")
     parser.add_argument("--show", action="store_true", help="Display the recorded test live")
     args = parser.parse_args()
     if args.vision_every_n < 1:
         parser.error("--vision-every-n must be >= 1")
+    if not 1 <= args.max_smoothing_lag_mm <= 100:
+        parser.error("--max-smoothing-lag-mm must be between 1 and 100")
     output = OUTPUT.with_name(OUTPUT.name + f"-n{args.vision_every_n}" +
+                              ("-smooth" if args.position_smoothing else "") +
                               (f"-first{args.max_frames}" if args.max_frames else ""))
     times = np.loadtxt(str(STEM) + ".frames.csv", delimiter=",", skiprows=1)[:, 1]
     if args.max_frames:
@@ -209,7 +223,8 @@ def main():
     reader = threading.Thread(target=read_frames, daemon=True)
     worker = threading.Thread(target=pose_worker,
         args=(inputs, outputs, stop, banks, rotations, accelerations,
-              initial_poses, args.vision_every_n), daemon=True)
+              initial_poses, args.vision_every_n,
+              args.position_smoothing, args.max_smoothing_lag_mm), daemon=True)
     processing_start = time.perf_counter()
     processed_frames = 0
     reader.start()
@@ -218,7 +233,8 @@ def main():
         log = csv.writer(stream)
         log.writerow(["frame", "time_s", "side", "status", "template_id",
                       "roll_deg", "color_score", "color_support", "view_error_deg", "rx", "ry", "rz",
-                      "x", "y", "z", "anchor_age_s", "pose_ms",
+                      "x", "y", "z", "raw_x", "raw_y", "raw_z",
+                      "anchor_age_s", "pose_ms",
                       "draw_ms", "video_write_ms"])
         while True:
             item = outputs.get()
@@ -229,9 +245,10 @@ def main():
             index, timestamp, panel, results, pose_ms = item
             draw_start = time.perf_counter()
             rows_to_log = []
-            cv2.putText(panel, f"Flat-color CAD templates / image every {args.vision_every_n} frames",
+            mode = " + smooth" if args.position_smoothing else ""
+            cv2.putText(panel, f"Flat-color CAD templates{mode} / image every {args.vision_every_n} frames",
                         (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .7, (255, 255, 255), 2)
-            for side, (status, position, rvec, template_id, roll_deg, score, support,
+            for side, (status, position, raw_position, rvec, template_id, roll_deg, score, support,
                        view_error, anchor_time) in enumerate(results):
                 if position is not None:
                     mask = draw_color_template(panel, banks[side], template_id,
@@ -260,6 +277,7 @@ def main():
                                     view_error if view_error is not None else "",
                                     *(rvec if position is not None else ["", "", ""]),
                                     *(position if position is not None else ["", "", ""]),
+                                    *(raw_position if raw_position is not None else ["", "", ""]),
                                     timestamp-anchor_time if anchor_time is not None else "",
                                     pose_ms])
             draw_ms = (time.perf_counter()-draw_start)*1000
@@ -285,6 +303,8 @@ def main():
     processing_elapsed_s = time.perf_counter()-processing_start
     metrics = {"frames": processed_frames,
                "vision_every_n": args.vision_every_n,
+               "position_smoothing": args.position_smoothing,
+               "max_smoothing_lag_mm": args.max_smoothing_lag_mm,
                "source_duration_s": float(times[min(processed_frames, len(times))-1]-times[0])
                if processed_frames else 0.,
                "processing_elapsed_s": processing_elapsed_s,
