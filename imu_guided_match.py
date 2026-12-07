@@ -16,13 +16,15 @@ from tracker.imu_orientation import (orientation_at_frames, acceleration_at_fram
                                      cad_front_anchor, FRONT_CAD_FRAME_CHANGE)
 from tracker.motion_gate import MotionGate
 from tracker.feature_edges import (load_features, edge_distance_map,
-                                   feature_residuals, projected_boundaries)
+                                   edge_distance_in_roi, feature_residuals,
+                                   projected_boundaries)
+from tracker.color_constraint import purple_candidates, color_search_roi
 from tracker.shaded_render import load_shaded_mesh
 from tracker.shaded_match import refine_translation
 
 
 STEM = Path("recordings/joycon-test-20261207-005722")
-OUTPUT = STEM.with_name(STEM.name + "-shaded-fixed100")
+OUTPUT = STEM.with_name(STEM.name + "-shaded-color-roi")
 POSITION_RADIUS_M = .100
 MAX_ROTATION = np.deg2rad(5)
 MIN_IOU = .50
@@ -126,23 +128,26 @@ def main():
     totals = [0, 0]
     with open(str(OUTPUT) + ".csv", "w", newline="") as stream:
         log = csv.writer(stream)
-        log.writerow("frame,time_s,side,status,iou,imu_offset_deg,edge_px,shade_before,shade_after,rx,ry,rz,x,y,z".split(","))
+        log.writerow("frame,time_s,side,status,iou,imu_offset_deg,edge_px,shade_before,shade_after,rx,ry,rz,x,y,z,roi_x,roi_y,roi_w,roi_h".split(","))
         for frame_index, timestamp in enumerate(frame_times):
             ok, frame = capture.read()
             if not ok:
                 raise RuntimeError(f"Video ended at frame {frame_index}")
             panel = cv2.LUT(frame, np.uint8(255*5*np.arange(256.)/(255+4*np.arange(256.))))
-            edge_distance, _ = edge_distance_map(panel)
+            _, image_edges = edge_distance_map(panel)
             b, g, r = cv2.split(cv2.blur(panel, (9, 9)).astype(np.int16))
-            masks = [(b-g>45)&(r-g>28)&(b-r>5), (g-b>17)&(r-b>27)&(r-g>7)]
-            cv2.putText(panel, "Shaded CAD / IMU pose 5 deg / position fixed 100 mm", (12, 28),
+            yellow_mask = (g-b>17)&(r-b>27)&(r-g>7)
+            cv2.putText(panel, "Shaded CAD / IMU 5 deg / color-limited edge ROI", (12, 28),
                         cv2.FONT_HERSHEY_SIMPLEX, .7, (255, 255, 255), 2)
-            for side, raw_mask in enumerate(masks):
-                mask = cv2.morphologyEx(raw_mask.astype(np.uint8), cv2.MORPH_CLOSE,
-                                        np.ones((13, 13), np.uint8))
-                contours = [c for c in cv2.findContours(mask, cv2.RETR_EXTERNAL,
-                            cv2.CHAIN_APPROX_SIMPLE)[0] if cv2.contourArea(c) > 200
-                            and min(cv2.boundingRect(c)[2:]) >= 8]
+            for side in range(2):
+                if side == 0:
+                    contours = purple_candidates(panel)
+                else:
+                    mask = cv2.morphologyEx(yellow_mask.astype(np.uint8), cv2.MORPH_CLOSE,
+                                            np.ones((13, 13), np.uint8))
+                    contours = [c for c in cv2.findContours(mask, cv2.RETR_EXTERNAL,
+                                cv2.CHAIN_APPROX_SIMPLE)[0] if cv2.contourArea(c) > 200
+                                and min(cv2.boundingRect(c)[2:]) >= 8]
                 depth = previous[side][5] if previous[side] is not None else .7
                 prediction = gates[side].predict(timestamp,
                     accelerations[side][frame_index], K[0, 0] / depth)
@@ -163,28 +168,26 @@ def main():
                     contours.sort(key=cv2.contourArea, reverse=True)
                 found = None
                 for contour in contours[:2]:
+                    roi = color_search_roi(contour, panel.shape)
+                    local_edges = edge_distance_in_roi(image_edges, roi)
                     candidate = fit_contour(contour, MESHES[side],
-                                            rotations[side][frame_index], edge_distance,
+                                            rotations[side][frame_index], local_edges,
                                             FEATURES[side], previous[side])
                     rank = candidate[2] - .02 * candidate[4]
                     old_rank = found[2] - .02 * found[4] if found is not None else -np.inf
                     if candidate[2] >= MIN_IOU and rank > old_rank:
-                        found = (*candidate, contour)
+                        found = (*candidate, contour, roi)
                 if found is None:
                     previous[side] = None
                     recent[side].append(0)
                     log.writerow([frame_index, timestamp, "LR"[side], "LOST", "", "", "",
-                                  "", "", "", "", "", "", "", ""])
+                                  "", "", "", "", "", "", "", "", "", "", "", ""])
                 else:
-                    pose, projected, iou, offset, edge_score, contour = found
+                    pose, projected, iou, offset, edge_score, contour, roi = found
                     shade_before = shade_after = ""
                     if cv2.Rodrigues(pose[:3])[0][2, 2] < -.65:
-                        bx, by, bw, bh = cv2.boundingRect(projected.astype(np.float32))
-                        x0, y0 = max(0, bx-25), max(0, by-25)
-                        region = (x0, y0, min(width-x0, bw+50),
-                                  min(height-y0, bh+50))
                         shift, before, after = refine_translation(
-                            panel, SHADED_MESHES[side], pose, K, DIST, region)
+                            panel, SHADED_MESHES[side], pose, K, DIST, roi)
                         shade_before, shade_after = round(before, 3), round(after, 3)
                         if np.isfinite(after) and after < before-.05:
                             candidate_pose = pose.copy()
@@ -204,6 +207,9 @@ def main():
                     gates[side].update(timestamp, (x + w/2, y + h/2))
                     recent[side].append(1)
                     totals[side] += 1
+                    x0, y0, rw, rh = roi
+                    cv2.rectangle(panel, (x0, y0), (x0+rw, y0+rh),
+                                  (255, 0, 255) if side == 0 else (0, 200, 255), 1)
                     cv2.polylines(panel, [projected.astype(np.int32)], True, (255, 255, 0), 2)
                     for _, boundary, _ in projected_boundaries(FEATURES[side], pose, K, DIST, 12):
                         cv2.polylines(panel, [boundary.astype(np.int32)], True, (50, 220, 50), 1)
@@ -213,7 +219,7 @@ def main():
                         cv2.arrowedLine(panel, axes[0], endpoint, color, 3)
                     log.writerow([frame_index, timestamp, "LR"[side], "FIT",
                                   round(iou, 3), round(offset, 3), round(edge_score, 3),
-                                  shade_before, shade_after, *pose])
+                                  shade_before, shade_after, *pose, *roi])
                 rate = sum(recent[side]) / len(recent[side])
                 label = f'{"LR"[side]} {"FIT" if found else "LOST"}  1s {rate:.0%}  total {totals[side]/(frame_index+1):.0%}'
                 cv2.putText(panel, label, (width-455, 45+side*40),

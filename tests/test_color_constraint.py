@@ -2,7 +2,8 @@ import cv2
 import numpy as np
 
 from tracker.color_constraint import (purple_region, align_pose_xy_to_color,
-                                      projection_fits_color)
+                                      projection_fits_color, purple_mask,
+                                      color_search_roi)
 from tracker.translation_filter import TranslationFilter
 
 
@@ -24,6 +25,27 @@ def test_purple_region_accepts_a_diagonal_shell():
     contour = purple_region(frame)
     assert contour is not None
     assert cv2.contourArea(contour) > 3500
+
+
+def test_relaxed_purple_threshold_and_bounded_search_roi():
+    frame = np.zeros((200, 220, 3), np.uint8)
+    cv2.rectangle(frame, (30, 40), (90, 140), (100, 55, 83), -1)
+    assert purple_mask(frame).sum() > 4000
+    contour = purple_region(frame)
+    assert contour is not None
+    x, y, w, h = color_search_roi(contour, frame.shape, padding=20)
+    assert x <= 30 and y <= 40 and x + w >= 90 and y + h >= 140
+    assert w < frame.shape[1] and h < frame.shape[0]
+
+
+def test_purple_region_prefers_nearby_controller_over_larger_background():
+    frame = np.zeros((240, 320, 3), np.uint8)
+    cv2.rectangle(frame, (20, 60), (100, 140), (200, 50, 180), -1)
+    cv2.rectangle(frame, (220, 80), (260, 140), (200, 50, 180), -1)
+    contour = purple_region(frame, expected_center=np.array([240, 110]))
+    assert contour is not None and cv2.boundingRect(contour)[0] > 200
+    assert purple_region(frame, expected_center=np.array([500, 110]),
+                         max_distance_px=100) is None
 
 
 def test_color_alignment_changes_xy_only_and_rejects_oversize_outline():

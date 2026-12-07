@@ -1,7 +1,8 @@
 import cv2
 import numpy as np
 
-from tracker.feature_edges import feature_residuals, projected_boundaries
+from tracker.feature_edges import (feature_residuals, projected_boundaries,
+                                   edge_distance_in_roi)
 from tracker.feature_edges import group_weight
 
 
@@ -27,3 +28,13 @@ def test_projected_component_edges_prefer_correct_translation():
 def test_front_buttons_only_when_front_faces_camera():
     assert group_weight("FaceButton0", np.diag([1, -1, -1])) == 1
     assert group_weight("FaceButton0", np.eye(3)) == 0
+
+
+def test_color_roi_excludes_unrelated_image_edges():
+    edges = np.zeros((80, 100), np.uint8)
+    edges[20, 20] = 255
+    edges[20, 70] = 255
+    distance = edge_distance_in_roi(edges, (10, 10, 30, 30))
+    assert distance[20, 22] < 3
+    assert distance[20, 70] == 12
+    assert distance[20, 39] == 12

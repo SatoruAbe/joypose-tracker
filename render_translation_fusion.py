@@ -16,8 +16,8 @@ from tracker.color_constraint import (purple_region, align_pose_xy_to_color,
 
 
 STEM = Path("recordings/joycon-test-20261207-005722")
-INPUT = STEM.with_name(STEM.name + "-shaded-fixed100.csv")
-OUTPUT = STEM.with_name(STEM.name + "-shaded-fixed100-color-fused")
+INPUT = STEM.with_name(STEM.name + "-shaded-color-roi.csv")
+OUTPUT = STEM.with_name(STEM.name + "-shaded-color-roi-fused")
 POSITION_RADIUS_M = .100
 DEPTH_INNOVATION_M = .025
 
@@ -52,6 +52,7 @@ def main():
                                  max_depth_innovation_m=DEPTH_INNOVATION_M,
                                  center_accel_scale=.3) for _ in range(2)]
     last_match_times = [None, None]
+    last_purple_center = None
     counts = {side: {status: 0 for status in ("VISION", "XY_ONLY", "REINIT_2D",
                                           "PRED", "LOST", "COLOR_2D",
                                           "COLOR_UNCERTAIN")} for side in "LR"}
@@ -89,12 +90,14 @@ def main():
                 else:
                     rvec = Rotation.from_matrix(rotations[side_index][index]).as_rotvec()
 
-                color_contour = purple_region(panel) if side_index == 0 else None
+                color_contour = (purple_region(panel, last_purple_center)
+                                 if side_index == 0 else None)
                 color_error = ""
                 color_error_after = ""
                 within_color = ""
                 projected = None
                 if side_index == 0 and color_contour is not None and filters[0].position is not None:
+                    last_purple_center = box_center(color_contour)
                     if position is None:
                         position = filters[0].position.copy()
                     pose = np.r_[rvec, position]

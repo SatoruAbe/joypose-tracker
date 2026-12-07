@@ -4,11 +4,21 @@ import cv2
 import numpy as np
 
 
-def purple_region(brightened_bgr):
-    """Return a sufficiently solid purple component, or None if ambiguous."""
+PURPLE_BGR_DELTA = (40, 24, 3)
+
+
+def purple_mask(brightened_bgr, thresholds=PURPLE_BGR_DELTA):
+    """Extract purple shell pixels from the brightened camera frame."""
     b, g, r = cv2.split(cv2.blur(brightened_bgr, (9, 9)).astype(np.int16))
-    mask = ((b - g > 45) & (r - g > 28) & (b - r > 5)).astype(np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((13, 13), np.uint8))
+    mask = ((b - g > thresholds[0]) & (r - g > thresholds[1]) &
+            (b - r > thresholds[2])).astype(np.uint8)
+    return cv2.morphologyEx(mask, cv2.MORPH_CLOSE,
+                            np.ones((13, 13), np.uint8))
+
+
+def purple_candidates(brightened_bgr):
+    """Return plausible purple components, largest first."""
+    mask = purple_mask(brightened_bgr)
     contours = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
     candidates = []
     for contour in contours:
@@ -19,7 +29,29 @@ def purple_region(brightened_bgr):
         solidity = area / max(cv2.contourArea(cv2.convexHull(contour)), 1)
         if area >= 200 and min(w, h) >= 8 and max(w, h) < 320 and solidity >= .60:
             candidates.append((area, contour))
-    return max(candidates, key=lambda item: item[0])[1] if candidates else None
+    return [contour for _, contour in sorted(candidates, key=lambda item: item[0],
+                                            reverse=True)]
+
+
+def purple_region(brightened_bgr, expected_center=None, max_distance_px=160):
+    """Prefer the purple component near the previous image observation."""
+    candidates = [contour for contour in purple_candidates(brightened_bgr)
+                  if cv2.contourArea(contour) >= 400]
+    if expected_center is not None:
+        candidates = [contour for contour in candidates if
+                      np.linalg.norm(box_center(contour) - expected_center) <= max_distance_px]
+        return min(candidates, key=lambda contour:
+                   np.linalg.norm(box_center(contour) - expected_center)) if candidates else None
+    return candidates[0] if candidates else None
+
+
+def color_search_roi(contour, image_shape, padding=20):
+    """Bound CAD image-edge evaluation to a color component and margin."""
+    x, y, w, h = cv2.boundingRect(contour)
+    height, width = image_shape[:2]
+    x0, y0 = max(0, x - padding), max(0, y - padding)
+    x1, y1 = min(width, x + w + padding), min(height, y + h + padding)
+    return x0, y0, x1 - x0, y1 - y0
 
 
 def box_center(contour):

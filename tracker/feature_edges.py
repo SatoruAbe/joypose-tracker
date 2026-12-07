@@ -37,6 +37,20 @@ def edge_distance_map(frame):
     return cv2.distanceTransform(255 - edges, cv2.DIST_L2, 3), edges
 
 
+def edge_distance_in_roi(edges, region, outside_penalty=12.):
+    """Use image edges inside a color ROI only for CAD component matching."""
+    x, y, width, height = region
+    if width <= 0 or height <= 0:
+        raise ValueError("Edge ROI must have positive size")
+    local = edges[y:y+height, x:x+width]
+    if local.shape != (height, width):
+        raise ValueError("Edge ROI extends beyond the image")
+    result = np.full(edges.shape, outside_penalty, dtype=np.float32)
+    result[y:y+height, x:x+width] = np.minimum(
+        cv2.distanceTransform(255 - local, cv2.DIST_L2, 3), outside_penalty)
+    return result
+
+
 def projected_boundaries(features, pose, camera_matrix, distortion, samples_per_part=16):
     rvec, tvec = pose[:3], pose[3:]
     rotation = cv2.Rodrigues(rvec)[0]
