@@ -3,7 +3,7 @@ import numpy as np
 
 from tracker.color_constraint import (purple_region, align_pose_xy_to_color,
                                       projection_contains_color, color_outside_distances,
-                                      purple_mask, color_search_roi)
+                                      purple_mask, yellow_mask, color_search_roi)
 from tracker.translation_filter import TranslationFilter
 
 
@@ -36,6 +36,15 @@ def test_relaxed_purple_threshold_and_bounded_search_roi():
     x, y, w, h = color_search_roi(contour, frame.shape, padding=20)
     assert x <= 30 and y <= 40 and x + w >= 90 and y + h >= 140
     assert w < frame.shape[1] and h < frame.shape[0]
+
+
+def test_yellow_hue_gate_rejects_skin_like_color():
+    frame = np.zeros((120, 240, 3), np.uint8)
+    frame[20:100, 20:100] = (0, 190, 250)
+    frame[20:100, 140:220] = (80, 100, 130)
+    mask = yellow_mask(frame)
+    assert mask[40:80, 40:80].mean() > .95
+    assert mask[40:80, 160:200].mean() == 0
 
 
 def test_purple_region_prefers_nearby_controller_over_larger_background():

@@ -3,15 +3,13 @@
 import cv2
 import numpy as np
 
-from .color_constraint import purple_mask
+from .color_constraint import purple_mask, yellow_mask
 
 
 def camera_two_tone(brightened_bgr, dark_limit=105, adjacency_px=18):
     """White colored shells, gray nearby dark parts, black elsewhere."""
     image = np.asarray(brightened_bgr, np.uint8)
-    blurred = cv2.blur(image, (9, 9)).astype(np.int16)
-    b, g, r = cv2.split(blurred)
-    yellow = ((g-b > 17) & (r-b > 27) & (r-g > 7)).astype(np.uint8)
+    yellow = yellow_mask(image)
     purple = purple_mask(image)
     shells = (yellow | purple).astype(np.uint8)
     shells = cv2.morphologyEx(shells, cv2.MORPH_CLOSE,

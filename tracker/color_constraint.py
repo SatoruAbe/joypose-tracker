@@ -4,14 +4,28 @@ import cv2
 import numpy as np
 
 
-PURPLE_BGR_DELTA = (40, 24, 3)
+PURPLE_HSV_LOW = (132, 90, 25)
+PURPLE_HSV_HIGH = (150, 255, 255)
+YELLOW_HSV_LOW = (17, 90, 30)
+YELLOW_HSV_HIGH = (33, 255, 255)
 
 
-def purple_mask(brightened_bgr, thresholds=PURPLE_BGR_DELTA):
-    """Extract purple shell pixels from the brightened camera frame."""
-    b, g, r = cv2.split(cv2.blur(brightened_bgr, (9, 9)).astype(np.int16))
-    mask = ((b - g > thresholds[0]) & (r - g > thresholds[1]) &
-            (b - r > thresholds[2])).astype(np.uint8)
+def purple_mask(brightened_bgr):
+    """Extract saturated purple, including the dim shell seen edge-on."""
+    hsv = cv2.cvtColor(cv2.blur(brightened_bgr, (5, 5)), cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, PURPLE_HSV_LOW, PURPLE_HSV_HIGH) // 255
+    return cv2.morphologyEx(mask, cv2.MORPH_CLOSE,
+                            np.ones((13, 13), np.uint8))
+
+
+def yellow_mask(brightened_bgr):
+    """Keep yellow shell pixels while rejecting similarly hued skin."""
+    blurred = cv2.blur(brightened_bgr, (9, 9))
+    b, g, r = cv2.split(blurred.astype(np.int16))
+    color_delta = ((g - b > 17) & (r - b > 27) & (r - g > 7)).astype(np.uint8)
+    hsv = cv2.cvtColor(cv2.blur(brightened_bgr, (5, 5)), cv2.COLOR_BGR2HSV)
+    hue_gate = cv2.inRange(hsv, YELLOW_HSV_LOW, YELLOW_HSV_HIGH) // 255
+    mask = cv2.bitwise_and(color_delta, hue_gate)
     return cv2.morphologyEx(mask, cv2.MORPH_CLOSE,
                             np.ones((13, 13), np.uint8))
 

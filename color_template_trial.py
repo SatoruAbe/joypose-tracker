@@ -13,7 +13,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from optical_only import K, DIST
-from tracker.color_constraint import align_pose_xy_to_color, purple_candidates
+from tracker.color_constraint import (align_pose_xy_to_color, purple_candidates,
+                                      yellow_mask)
 from tracker.color_template_bank import ColorTemplateBank
 from tracker.color_template_match import (draw_color_template, fit_color_template,
                                           projected_template_hull)
@@ -32,9 +33,7 @@ STEM = Path("recordings/joycon-test-20261207-005722")
 def color_candidates(frame, side):
     if side == 0:
         return purple_candidates(frame)
-    b, g, r = cv2.split(cv2.blur(frame, (9, 9)).astype(np.int16))
-    mask = ((g-b > 17) & (r-b > 27) & (r-g > 7)).astype(np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((13, 13), np.uint8))
+    mask = yellow_mask(frame)
     return [c for c in cv2.findContours(mask, cv2.RETR_EXTERNAL,
                                         cv2.CHAIN_APPROX_SIMPLE)[0]
             if cv2.contourArea(c) > 200 and min(cv2.boundingRect(c)[2:]) >= 8]
