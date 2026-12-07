@@ -8,9 +8,10 @@
 .\.venv\Scripts\python.exe models\build_color_template_bank.py
 .\.venv\Scripts\python.exe color_template_trial.py --vision-every-n 1
 .\.venv\Scripts\python.exe color_template_trial.py --vision-every-n 1 --position-smoothing
+.\.venv\Scripts\python.exe color_template_trial.py --vision-every-n 1 --fusion legacy
 ```
 
-事前生成済みの `models/left_color_templates.npz` と `models/right_color_templates.npz` があれば、初回コマンドは不要です。通常版は `recordings/*-color-templates-n1.mp4`、位置平滑化版は `*-color-templates-n1-smooth.mp4` と同名CSV・`.metrics.json` に保存します。詳細と比較の制限は [色付きテンプレート方式](docs/color_template_branch.md) を参照してください。
+事前生成済みの `models/left_color_templates.npz` と `models/right_color_templates.npz` があれば、初回コマンドは不要です。既定の位置融合はEKFで、結果は `recordings/*-color-templates-n1-ekf.mp4` と同名CSV・`.metrics.json` に保存します。`--fusion legacy` で従来の位置フィルターと比較できます。`--position-smoothing` は出力表示だけの追加平滑化です。方式と制限は [色付きテンプレート方式](docs/color_template_branch.md) と [画像・IMU融合](docs/visual_inertial_fusion.md) を参照してください。
 
 ## 可視エッジテンプレートによる録画試験
 

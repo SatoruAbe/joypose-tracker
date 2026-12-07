@@ -22,6 +22,7 @@ from tracker.imu_orientation import (FRONT_CAD_FRAME_CHANGE, acceleration_at_fra
 from tracker.orientation_anchor import VisualOrientationAnchor
 from tracker.output_smoothing import AdaptivePositionSmoother
 from tracker.translation_filter import TranslationFilter
+from tracker.visual_inertial_ekf import VisualInertialEKF
 
 
 STEM = Path("recordings/joycon-test-20261207-005722")
@@ -60,12 +61,13 @@ def prepare_imu(times):
 
 def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                 initial_poses, vision_every_n, smooth_positions,
-                max_smoothing_lag_mm):
+                max_smoothing_lag_mm, fusion):
     filters = [TranslationFilter(min_radius_m=.1, max_radius_m=.1,
                                  max_depth_innovation_m=.025,
                                  center_accel_scale=.3,
                                  continuous_output=True) for _ in range(2)]
     anchors = [VisualOrientationAnchor() for _ in range(2)]
+    ekfs = [VisualInertialEKF(pose[3:]) for pose in initial_poses]
     smoothers = [AdaptivePositionSmoother(max_lag_m=max_smoothing_lag_mm/1000)
                  for _ in range(2)]
     previous = [pose.copy() for pose in initial_poses]
@@ -114,16 +116,41 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                             candidate = (pose, template_id, score, support,
                                          view_error, roll_deg)
                 measured = candidate[0][3:] if candidate is not None else None
-                position, status = filters[side].step(timestamp,
-                    accelerations[side][index], measured,
-                    reacquire_allowed=candidate is not None and
-                    candidate[3] >= .65,
-                    depth_allowed=candidate is None or candidate[3] >= .8)
+                if fusion == "ekf":
+                    ekf = ekfs[side]
+                    ekf.predict(timestamp, accelerations[side][index])
+                    ray_ok = depth_ok = False
+                    reacquired = False
+                    if candidate is not None:
+                        # The CAD fitter obtains XYZ from an image ray and a
+                        # weak monocular scale estimate. Treat them separately.
+                        quality = np.clip((candidate[2]/8 + 1-candidate[3])/2,
+                                          0., 1.)
+                        sigma_px = 14. + 16.*quality
+                        ray_ok = ekf.update_ray(timestamp,
+                            measured[:2]/measured[2], sigma_px,
+                            focal_px=(K[0, 0]+K[1, 1])/2)
+                        if not ray_ok and candidate[3] >= .8 and candidate[2] < 5.:
+                            reacquired = ekf.reacquire_ray(timestamp,
+                                measured[:2]/measured[2])
+                        if (ray_ok and candidate[3] >= .8 and
+                                abs(measured[2]-ekf.position[2]) <= .025):
+                            depth_ok = ekf.update_depth(timestamp, measured[2],
+                                sigma_m=.06+.04*quality)
+                    position = ekf.position
+                    status = ("REINIT_2D" if reacquired else
+                              ekf.status(timestamp, ray_ok, depth_ok))
+                else:
+                    position, status = filters[side].step(timestamp,
+                        accelerations[side][index], measured,
+                        reacquire_allowed=candidate is not None and
+                        candidate[3] >= .65,
+                        depth_allowed=candidate is None or candidate[3] >= .8)
                 if candidate is not None and status in ("VISION", "XY_ONLY", "REINIT_2D"):
                     pose, template_id, score, support, view_error, roll_deg = candidate
                     rvec = pose[:3]
                     previous[side] = pose
-                    if support >= .9 and score < 4 and status != "REINIT_2D":
+                    if fusion == "legacy" and support >= .9 and score < 4 and status != "REINIT_2D":
                         anchors[side].update(timestamp, raw_imu,
                                              Rotation.from_rotvec(rvec).as_matrix())
                 else:
@@ -143,17 +170,33 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                             aligned, shift_px = align_pose_xy_to_color(
                                 pose, hull, contour, K, DIST)
                             if 0 < shift_px <= 100:
-                                position = filters[side].correct_xy_from_color(
-                                    timestamp, aligned[3:5])
-                                status = "COLOR_ONLY"
+                                if fusion == "ekf":
+                                    ray_ok = ekfs[side].update_ray(timestamp,
+                                        aligned[3:5]/aligned[5], 18.,
+                                        focal_px=(K[0, 0]+K[1, 1])/2)
+                                    if ray_ok:
+                                        position = ekfs[side].position
+                                        status = "COLOR_ONLY"
+                                else:
+                                    position = filters[side].correct_xy_from_color(
+                                        timestamp, aligned[3:5])
+                                    status = "COLOR_ONLY"
                     if position is not None:
                         previous[side] = np.r_[rvec, position]
+                if fusion == "ekf" and position is not None:
+                    # Search at the fused state, not a rejected CAD candidate.
+                    previous[side] = np.r_[rvec, position]
                 raw_position = None if position is None else position.copy()
                 if smooth_positions:
                     position = smoothers[side].step(timestamp, position)
+                uncertainty_mm = (ekfs[side].position_std_mm if fusion == "ekf"
+                                  else np.full(3, np.nan))
+                innovation_nis = (ekfs[side].last_nis if fusion == "ekf"
+                                  else None)
                 results.append((status, position, raw_position, rvec, template_id, roll_deg,
                                 score, support, view_error,
-                                anchors[side].last_update_s))
+                                anchors[side].last_update_s,
+                                uncertainty_mm, innovation_nis))
             result = (index, timestamp, panel, results,
                       (time.perf_counter()-started)*1000)
             while not stop.is_set():
@@ -173,6 +216,8 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vision-every-n", type=int, default=3)
+    parser.add_argument("--fusion", choices=("ekf", "legacy"), default="ekf",
+                        help="Translation estimator; EKF is the default")
     parser.add_argument("--max-frames", type=int)
     parser.add_argument("--position-smoothing", action="store_true",
                         help="Smooth output XYZ without changing the matcher state")
@@ -185,6 +230,7 @@ def main():
     if not 1 <= args.max_smoothing_lag_mm <= 100:
         parser.error("--max-smoothing-lag-mm must be between 1 and 100")
     output = OUTPUT.with_name(OUTPUT.name + f"-n{args.vision_every_n}" +
+                              ("-ekf" if args.fusion == "ekf" else "") +
                               ("-smooth" if args.position_smoothing else "") +
                               (f"-first{args.max_frames}" if args.max_frames else ""))
     times = np.loadtxt(str(STEM) + ".frames.csv", delimiter=",", skiprows=1)[:, 1]
@@ -224,7 +270,8 @@ def main():
     worker = threading.Thread(target=pose_worker,
         args=(inputs, outputs, stop, banks, rotations, accelerations,
               initial_poses, args.vision_every_n,
-              args.position_smoothing, args.max_smoothing_lag_mm), daemon=True)
+              args.position_smoothing, args.max_smoothing_lag_mm,
+              args.fusion), daemon=True)
     processing_start = time.perf_counter()
     processed_frames = 0
     reader.start()
@@ -234,6 +281,7 @@ def main():
         log.writerow(["frame", "time_s", "side", "status", "template_id",
                       "roll_deg", "color_score", "color_support", "view_error_deg", "rx", "ry", "rz",
                       "x", "y", "z", "raw_x", "raw_y", "raw_z",
+                      "sigma_x_mm", "sigma_y_mm", "sigma_z_mm", "innovation_nis",
                       "anchor_age_s", "pose_ms",
                       "draw_ms", "video_write_ms"])
         while True:
@@ -246,10 +294,10 @@ def main():
             draw_start = time.perf_counter()
             rows_to_log = []
             mode = " + smooth" if args.position_smoothing else ""
-            cv2.putText(panel, f"Flat-color CAD templates{mode} / image every {args.vision_every_n} frames",
+            cv2.putText(panel, f"Flat-color CAD + {args.fusion.upper()}{mode} / image every {args.vision_every_n} frames",
                         (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .7, (255, 255, 255), 2)
             for side, (status, position, raw_position, rvec, template_id, roll_deg, score, support,
-                       view_error, anchor_time) in enumerate(results):
+                       view_error, anchor_time, uncertainty_mm, innovation_nis) in enumerate(results):
                 if position is not None:
                     mask = draw_color_template(panel, banks[side], template_id,
                                                roll_deg, np.r_[rvec, position],
@@ -278,6 +326,8 @@ def main():
                                     *(rvec if position is not None else ["", "", ""]),
                                     *(position if position is not None else ["", "", ""]),
                                     *(raw_position if raw_position is not None else ["", "", ""]),
+                                    *(uncertainty_mm if args.fusion == "ekf" else ["", "", ""]),
+                                    innovation_nis if innovation_nis is not None else "",
                                     timestamp-anchor_time if anchor_time is not None else "",
                                     pose_ms])
             draw_ms = (time.perf_counter()-draw_start)*1000
@@ -302,6 +352,7 @@ def main():
         cv2.destroyAllWindows()
     processing_elapsed_s = time.perf_counter()-processing_start
     metrics = {"frames": processed_frames,
+               "fusion": args.fusion,
                "vision_every_n": args.vision_every_n,
                "position_smoothing": args.position_smoothing,
                "max_smoothing_lag_mm": args.max_smoothing_lag_mm,
