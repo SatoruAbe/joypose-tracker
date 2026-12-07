@@ -116,7 +116,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--max-frames", type=int, default=None,
                         help="Process a short prefix for matcher validation")
+    parser.add_argument("--vision-every-n", type=int, default=1,
+                        help="Run color, edge and CAD matching every N camera frames")
     args = parser.parse_args()
+    if args.vision_every_n < 1:
+        parser.error("--vision-every-n must be >= 1")
+    output = (OUTPUT.with_name(OUTPUT.name + f"-vision-n{args.vision_every_n}")
+              if args.vision_every_n > 1 else OUTPUT)
     frame_times = np.loadtxt(str(STEM) + ".frames.csv", delimiter=",", skiprows=1)[:, 1]
     if args.max_frames is not None:
         frame_times = frame_times[:args.max_frames]
@@ -140,7 +146,7 @@ def main():
     capture = cv2.VideoCapture(str(STEM) + ".avi")
     fps = capture.get(cv2.CAP_PROP_FPS)
     width, height = int(capture.get(3)), int(capture.get(4))
-    writer = cv2.VideoWriter(str(OUTPUT) + ".mp4", cv2.VideoWriter_fourcc(*"mp4v"),
+    writer = cv2.VideoWriter(str(output) + ".mp4", cv2.VideoWriter_fourcc(*"mp4v"),
                              fps, (width, height))
     if not capture.isOpened() or not writer.isOpened():
         raise RuntimeError("Could not open input or output video")
@@ -151,7 +157,7 @@ def main():
              for _ in range(2)]
     recent = [deque(maxlen=max(1, round(fps))) for _ in range(2)]
     totals = [0, 0]
-    with open(str(OUTPUT) + ".csv", "w", newline="") as stream:
+    with open(str(output) + ".csv", "w", newline="") as stream:
         log = csv.writer(stream)
         log.writerow("frame,time_s,side,status,iou,color_support,imu_offset_deg,edge_px,shade_before,shade_after,rx,ry,rz,x,y,z,roi_x,roi_y,roi_w,roi_h".split(","))
         for frame_index, timestamp in enumerate(frame_times):
@@ -159,12 +165,21 @@ def main():
             if not ok:
                 raise RuntimeError(f"Video ended at frame {frame_index}")
             panel = cv2.LUT(frame, np.uint8(255*5*np.arange(256.)/(255+4*np.arange(256.))))
-            _, image_edges = edge_distance_map(panel)
-            b, g, r = cv2.split(cv2.blur(panel, (9, 9)).astype(np.int16))
-            yellow_mask = (g-b>17)&(r-b>27)&(r-g>7)
+            vision_due = frame_index % args.vision_every_n == 0
+            if vision_due:
+                _, image_edges = edge_distance_map(panel)
+                b, g, r = cv2.split(cv2.blur(panel, (9, 9)).astype(np.int16))
+                yellow_mask = (g-b>17)&(r-b>27)&(r-g>7)
             cv2.putText(panel, "Shaded CAD / IMU 5 deg / color-limited edge ROI", (12, 28),
                         cv2.FONT_HERSHEY_SIMPLEX, .7, (255, 255, 255), 2)
             for side in range(2):
+                if not vision_due:
+                    log.writerow([frame_index, timestamp, "LR"[side], "SKIPPED",
+                                  *([""] * 16)])
+                    cv2.putText(panel, f'{"LR"[side]} SKIPPED / IMU',
+                                (width-455, 45+side*40),
+                                cv2.FONT_HERSHEY_SIMPLEX, .65, (0, 165, 255), 2)
+                    continue
                 if side == 0:
                     contours = purple_candidates(panel)
                 else:

@@ -1,5 +1,7 @@
 # Joy-Con Markerless 6DoF Tracker — optical prototype
 
+現在のIMU予測、画像による定期補正、画像照合の間引き、状態表示と実測値は [追跡方式の説明](docs/tracking_architecture.md) を参照してください。
+
 ## 手による部分遮蔽とCAD包含
 
 `imu_guided_match.py` は通常、色領域の外周とCAD輪郭を両方向で照合します。通常の照合が失敗し、直前の保持姿勢がある場合は、IMUの姿勢と保持した奥行きでCADを投影し、見えている色領域がCAD輪郭に含まれるかを調べます。包含が成立するときは、CADを色領域へ最小限移動して `PARTIAL` と表示します。`PARTIAL` は画像から3D位置が確定したことを意味しません。結果は `recordings/joycon-test-20261207-005722-shaded-occlusion.mp4` と同名CSVです。

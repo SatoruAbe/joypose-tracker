@@ -12,6 +12,7 @@ from optical_only import K, DIST, MESHES, outline
 from tracker.imu_orientation import (acceleration_at_frames, orientation_at_frames,
                                      cad_front_anchor, FRONT_CAD_FRAME_CHANGE)
 from tracker.translation_filter import TranslationFilter
+from tracker.orientation_anchor import VisualOrientationAnchor
 from tracker.color_constraint import (purple_region, align_pose_xy_to_color,
                                       box_center, projection_contains_color)
 
@@ -27,13 +28,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--simulate-loss", nargs=2, type=float, metavar=("START_S", "END_S"),
                         help="Ignore optical measurements in this interval for validation")
+    parser.add_argument("--vision-every-n", type=int, default=1,
+                        help="Use the corresponding sparse optical matcher output")
     args = parser.parse_args()
+    if args.vision_every_n < 1:
+        parser.error("--vision-every-n must be >= 1")
     if args.simulate_loss and not 0 <= args.simulate_loss[0] < args.simulate_loss[1]:
         parser.error("--simulate-loss requires 0 <= START_S < END_S")
-    output = (OUTPUT.with_name(OUTPUT.name + "-sim-loss")
-              if args.simulate_loss else OUTPUT)
+    suffix = f"-vision-n{args.vision_every_n}" if args.vision_every_n > 1 else ""
+    input_path = INPUT.with_name(INPUT.stem + suffix + INPUT.suffix)
+    output = OUTPUT.with_name(OUTPUT.name + suffix +
+                              ("-sim-loss" if args.simulate_loss else ""))
     times = np.loadtxt(str(STEM) + ".frames.csv", delimiter=",", skiprows=1)[:, 1]
-    with INPUT.open(newline="") as stream:
+    with input_path.open(newline="") as stream:
         rows = {(int(r["frame"]), r["side"]): r for r in csv.DictReader(stream)}
     with (STEM.with_name(STEM.name + "-optical-only.csv")).open(newline="") as stream:
         anchor_rows = {(int(r["frame"]), r["side"]): r for r in csv.DictReader(stream)}
@@ -61,6 +68,7 @@ def main():
                                  max_depth_innovation_m=DEPTH_INNOVATION_M,
                                  center_accel_scale=.3,
                                  continuous_output=True) for _ in range(2)]
+    orientation_anchors = [VisualOrientationAnchor() for _ in range(2)]
     last_match_times = [None, None]
     last_purple_center = None
     counts = {side: {status: 0 for status in ("VISION", "XY_ONLY", "REINIT_2D",
@@ -69,15 +77,18 @@ def main():
     with open(str(output) + ".csv", "w", newline="") as stream:
         log = csv.writer(stream)
         log.writerow(["frame", "time_s", "side", "status", "roi_radius_mm",
-                      "x", "y", "z", "raw_x", "raw_y", "raw_z",
+                      "x", "y", "z", "rx", "ry", "rz",
+                      "raw_x", "raw_y", "raw_z",
                       "color_containment_shift_px", "center_offset_after_px",
-                      "color_inside_model", "visible_area_ratio", "visual_age_s"])
+                      "color_inside_model", "visible_area_ratio", "visual_age_s",
+                      "orientation_anchor_update", "orientation_residual_deg",
+                      "orientation_anchor_age_s"])
         for index, time_s in enumerate(times):
             ok, frame = capture.read()
             if not ok:
                 raise RuntimeError(f"Video ended at frame {index}")
             panel = cv2.LUT(frame, np.uint8(255*5*np.arange(256.)/(255+4*np.arange(256.))))
-            cv2.putText(panel, "IMU 5 deg / XY 100 mm / Z 25 mm / color inside CAD",
+            cv2.putText(panel, f"IMU / visual every {args.vision_every_n} frame(s) / XY 100 mm / Z 25 mm",
                         (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .7, (255, 255, 255), 2)
             simulated_loss = bool(args.simulate_loss and
                                   args.simulate_loss[0] <= time_s < args.simulate_loss[1])
@@ -100,13 +111,16 @@ def main():
                 if has_visual:
                     last_match_times[side_index] = time_s
                 visual_status = status
+                imu_rotation = rotations[side_index][index]
                 if has_visual and visual_status in ("VISION", "XY_ONLY", "REINIT_2D"):
                     rvec = np.array([float(row[k]) for k in ("rx", "ry", "rz")])
                 else:
-                    rvec = Rotation.from_matrix(rotations[side_index][index]).as_rotvec()
+                    rvec = Rotation.from_matrix(
+                        orientation_anchors[side_index].predict(imu_rotation)).as_rotvec()
 
                 color_contour = (purple_region(panel, last_purple_center)
-                                 if side_index == 0 and not simulated_loss else None)
+                                 if side_index == 0 and not simulated_loss
+                                 and index % args.vision_every_n == 0 else None)
                 color_error = ""
                 color_error_after = ""
                 within_color = ""
@@ -152,15 +166,28 @@ def main():
                     cv2.drawContours(panel, [color_contour], -1, (255, 0, 255), 2)
                 elif side_index == 0 and position is not None and has_visual:
                     status = "COLOR_UNCERTAIN"
+                anchor_updated = False
+                anchor_residual = ""
+                reliable_visual = (has_visual and status in ("VISION", "XY_ONLY")
+                                   and float(row["iou"]) >= .8
+                                   and (side_index == 1 or
+                                        (within_color and visible_area_ratio >= .55)))
+                if reliable_visual:
+                    anchor_updated, anchor_residual = orientation_anchors[side_index].update(
+                        time_s, imu_rotation, Rotation.from_rotvec(rvec).as_matrix())
                 counts[letter][status] += 1
                 raw_values = list(raw) if raw is not None else ["", "", ""]
                 log.writerow([index, time_s, letter, status,
                               round(float(radius_mm), 1) if radius_mm is not None else "",
                               *(position if position is not None else ["", "", ""]),
+                              *(rvec if position is not None else ["", "", ""]),
                               *raw_values, color_error, color_error_after, within_color,
                               visible_area_ratio,
                               round(time_s - filters[side_index].last_visual_time, 3)
-                              if filters[side_index].last_visual_time is not None else ""])
+                              if filters[side_index].last_visual_time is not None else "",
+                              anchor_updated, anchor_residual,
+                              round(time_s - orientation_anchors[side_index].last_update_s, 3)
+                              if orientation_anchors[side_index].last_update_s is not None else ""])
                 radius_label = f"ROI {radius_mm:.0f}mm" if radius_mm is not None else "ROI full"
                 depth_label = (f"Z {position[2]:.2f}m / raw {raw[2]:.2f}m"
                                if position is not None and raw is not None else
