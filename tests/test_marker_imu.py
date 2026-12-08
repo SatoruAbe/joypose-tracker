@@ -38,10 +38,10 @@ def test_images_never_change_orientation_even_on_rejection():
     b=body();R=b.R.copy();spec=b.config['markers'][0]
     points=square_points(.025)+spec['offset_m']
     corners=cv2.projectPoints(points,Rotation.from_matrix(R).as_rotvec(),np.array([.02,0,.5]),K,np.zeros(5))[0].reshape(4,2)
-    assert b.observe({11:corners},0,K,np.zeros(5))
+    assert b.observe({spec['id']:corners},0,K,np.zeros(5))
     assert np.array_equal(b.R,R)
     corrupt=corners.copy();corrupt[0]+=[50,30]
-    assert not b.observe({11:corrupt},0,K,np.zeros(5))
+    assert not b.observe({spec['id']:corrupt},0,K,np.zeros(5))
     assert np.array_equal(b.R,R)
 
 
@@ -130,7 +130,7 @@ def test_single_face_without_prior_does_not_initialize_orientation():
     from tracker.marker_imu import cube_pose
     R=Rotation.from_euler('x',180,degrees=True).as_matrix()
     obs=observations(R,np.array([0.,0.,.5]))
-    assert cube_pose({11:obs[11]},CONFIG['sides']['left'],K,np.zeros(5),None) is None
+    assert cube_pose({14:obs[14]},CONFIG['sides']['left'],K,np.zeros(5),None) is None
 
 
 def test_synthetic_recording_and_raw_video_redetection(tmp_path):
@@ -152,3 +152,32 @@ def test_synthetic_recording_and_raw_video_redetection(tmp_path):
         assert report['frames']==meta['frames']
         for states in report['states'].values():
             assert states.get('TRACKED',0)/meta['frames']>.7
+
+
+@pytest.mark.parametrize('photo',json.loads((Path(__file__).parent/'fixtures/cube_assembled_corners.json').read_text()))
+def test_assembled_photo_faces_fit_one_rigid_cube(photo):
+    """Real detected corners: catches swapped faces and 90-degree artwork errors.
+
+    Phone intrinsics unknown. Fit only focal length with centred principal point;
+    this checks layout consistency, not physical translation accuracy.
+    """
+    from scipy.optimize import least_squares
+    obs={int(k):np.array(v) for k,v in photo['corners'].items()}
+    side='right' if min(obs)>20 else 'left'
+    specs={m['id']:m for m in CONFIG['sides'][side]['markers']}
+    points=[];pixels=[]
+    for marker_id,corners in obs.items():
+        spec=specs[marker_id]
+        points.extend(square_points(.025)@np.array(spec['rotation']).T+spec['offset_m'])
+        pixels.extend(corners)
+    points=np.array(points);pixels=np.array(pixels)
+    camera=np.array([[1200.,0,640],[0,1200.,480],[0,0,1]])
+    ok,r,t=cv2.solvePnP(points,pixels,camera,np.zeros(5),flags=cv2.SOLVEPNP_EPNP)
+    assert ok
+    def residual(x):
+        camera=np.array([[x[6],0,640],[0,x[6],480],[0,0,1]])
+        return (cv2.projectPoints(points,x[:3],x[3:6],camera,np.zeros(5))[0].reshape(-1,2)-pixels).ravel()
+    fit=least_squares(residual,np.r_[r.ravel(),t.ravel(),1200.],
+                      bounds=([-np.inf]*5+[.04,500],[np.inf]*6+[3000]),max_nfev=400)
+    assert np.sqrt(np.mean(np.sum(residual(fit.x).reshape(-1,2)**2,axis=1)))<3
+    assert np.all((points@Rotation.from_rotvec(fit.x[:3]).as_matrix().T+fit.x[3:6])[:,2]>0)
