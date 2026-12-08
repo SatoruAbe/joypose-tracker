@@ -1,5 +1,7 @@
 # CADと出力姿勢を一致させる照合
 
+その後のIMU時刻・奥行き更新の修正は [指定3場面の診断](reported_frame_diagnosis_20261208.md) を参照。現在のCLIは `--imu-clock packet` が既定で、結果ファイル名に `-packet-clock` を加える。以下の30秒実測は、その修正前の記録。
+
 `color_template_trial.py` の既定 `--pose-mode exact` は、近傍視点の2D画像を伸縮する旧方式を置き換える。旧方式は比較用に `--pose-mode legacy` で実行できる。結果ファイル名には新方式だけ `-exact` が付く。
 
 ## 処理
@@ -40,7 +42,7 @@ CADの再描画は重く、リアルタイム速度は未達成。画面用の�
 ```powershell
 .\.venv\Scripts\python.exe color_template_trial.py --recording-stem recordings/joycon-test-20261208-000411 --vision-every-n 1 --match-mode two_tone
 .\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe verify_exact_pose_result.py --recording-stem recordings/joycon-test-20261208-000411 --result recordings/joycon-test-20261208-000411-color-templates-n1-exact-ekf-twotone.csv
+.\.venv\Scripts\python.exe verify_exact_pose_result.py --recording-stem recordings/joycon-test-20261208-000411 --result recordings/joycon-test-20261208-000411-color-templates-n1-exact-ekf-twotone-packet-clock.csv --imu-clock packet
 ```
 
 最後のコマンドは全フレーム・左右の出力有無、有限の座標、時刻を検査する。元のIMU姿勢と出力回転から角度差を再計算し、CSV表示値との一致と5度上限（浮動小数点許容差0.00002度）を確認して `.validation.json` に保存する。実物に対する精度の検証ではない。

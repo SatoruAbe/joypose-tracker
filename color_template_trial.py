@@ -47,7 +47,7 @@ def color_candidates(frame, side):
     return [c for c in contours if cv2.contourArea(c) >= .35*largest_area]
 
 
-def prepare_imu(times, stem=STEM):
+def prepare_imu(times, stem=STEM, clock='arrival'):
     anchor_path = stem.with_name(stem.name + "-optical-only.csv")
     if not anchor_path.exists():
         raise FileNotFoundError(
@@ -73,12 +73,12 @@ def prepare_imu(times, stem=STEM):
             [float(anchor[k]) for k in ("rx", "ry", "rz")]).as_matrix())
         rotation = orientation_at_frames(str(stem) + ".imu.csv", times, side,
                                          initial, anchor_frame=anchor_frame,
-                                         body_frame_rotation=FRONT_CAD_FRAME_CHANGE)
+                                         body_frame_rotation=FRONT_CAD_FRAME_CHANGE, clock=clock)
         rotations.append(rotation)
         accelerations.append(acceleration_at_frames(str(stem) + ".imu.csv", times,
                                                     side, rotation,
                                                     body_frame_rotation=FRONT_CAD_FRAME_CHANGE,
-                                                    gravity_frame=anchor_frame))
+                                                    gravity_frame=anchor_frame, clock=clock))
     return rotations, accelerations, initial_poses, anchor_frame
 
 
@@ -129,7 +129,7 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                     results.append(("WAIT_ANCHOR", None, None,
                         Rotation.from_matrix(raw_imu).as_rotvec(), template_id,
                         roll_deg, None, None, None, view_error, None,
-                        np.full(3, np.nan), None))
+                        np.full(3, np.nan), None, None, None))
                     continue
                 orientation = anchors[side].predict(raw_imu)
                 candidate = None
@@ -162,9 +162,11 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                             candidate = (pose, template_id, score, support,
                                          view_error, roll_deg, coverage)
                 measured = candidate[0][3:] if candidate is not None else None
+                predicted = None
                 if fusion == "ekf":
                     ekf = ekfs[side]
                     ekf.predict(timestamp, accelerations[side][index])
+                    predicted = ekf.position
                     ray_ok = depth_ok = False
                     reacquired = False
                     if candidate is not None:
@@ -186,8 +188,8 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                                 measured[:2]/measured[2])
                         depth_tolerance = (.15 if candidate[6] >= .5 and
                                            candidate[2] <= 6. else .025)
-                        if (ray_ok and candidate[3] >= .8 and
-                                (not adaptive_color or candidate[6] >= .5) and
+                        if (ray_ok and candidate[3] >= .8 and candidate[6] >= .5 and
+                                candidate[2] <= 6. and
                                 abs(measured[2]-ekf.position[2]) <= depth_tolerance):
                             depth_ok = ekf.update_depth(timestamp, measured[2],
                                 sigma_m=.06+.04*quality)
@@ -272,7 +274,7 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                 results.append((status, position, raw_position, rvec, template_id, roll_deg,
                                 score, support, coverage, view_error,
                                 anchors[side].last_update_s,
-                                uncertainty_mm, innovation_nis))
+                                uncertainty_mm, innovation_nis, measured, predicted))
             result = (index, timestamp, panel, results,
                       (time.perf_counter()-started)*1000)
             while not stop.is_set():
@@ -310,6 +312,8 @@ def main():
                         help="Display and color-template brightness: 1=off, 2=default, 5=old")
     parser.add_argument("--pose-mode", choices=("exact", "legacy"), default="exact",
                         help="Exact perspective CAD fitting, or old 2D template approximation")
+    parser.add_argument("--imu-clock", choices=("packet", "arrival"), default="packet",
+                        help="Offline counter-clock reconstruction, or old arrival timestamps")
     args = parser.parse_args()
     if args.vision_every_n < 1:
         parser.error("--vision-every-n must be >= 1")
@@ -324,12 +328,13 @@ def main():
                               ("-ekf" if args.fusion == "ekf" else "") +
                               ("-area" if args.adaptive_color else "") +
                               ("-twotone" if args.match_mode == "two_tone" else "") +
+                              ("-packet-clock" if args.imu_clock == "packet" else "") +
                               ("-smooth" if args.position_smoothing else "") +
                               (f"-first{args.max_frames}" if args.max_frames else ""))
     times = np.loadtxt(str(stem) + ".frames.csv", delimiter=",", skiprows=1)[:, 1]
     if args.max_frames:
         times = times[:args.max_frames]
-    rotations, accelerations, initial_poses, anchor_frame = prepare_imu(times, stem)
+    rotations, accelerations, initial_poses, anchor_frame = prepare_imu(times, stem, args.imu_clock)
     banks = []
     for side in ("left", "right"):
         bank = ColorTemplateBank.load(f"models/{side}_color_templates.npz")
@@ -380,6 +385,7 @@ def main():
                       "roll_deg", "color_score", "color_support", "color_area_fraction",
                       "view_error_deg", "rx", "ry", "rz",
                       "x", "y", "z", "raw_x", "raw_y", "raw_z",
+                      "vision_x", "vision_y", "vision_z", "predicted_x", "predicted_y", "predicted_z",
                       "sigma_x_mm", "sigma_y_mm", "sigma_z_mm", "innovation_nis",
                       "anchor_age_s", "pose_ms",
                       "draw_ms", "video_write_ms"])
@@ -396,7 +402,8 @@ def main():
             cv2.putText(panel, f"CAD + {args.fusion.upper()}{mode} / {args.match_mode} edges / image every {args.vision_every_n} frames",
                         (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .7, (255, 255, 255), 2)
             for side, (status, position, raw_position, rvec, template_id, roll_deg, score, support, coverage,
-                       view_error, anchor_time, uncertainty_mm, innovation_nis) in enumerate(results):
+                       view_error, anchor_time, uncertainty_mm, innovation_nis,
+                       visual_position, predicted_position) in enumerate(results):
                 if position is not None:
                     mask = draw_color_template(panel, banks[side], template_id,
                                                roll_deg, np.r_[rvec, position],
@@ -429,6 +436,8 @@ def main():
                                     *(rvec if position is not None else ["", "", ""]),
                                     *(position if position is not None else ["", "", ""]),
                                     *(raw_position if raw_position is not None else ["", "", ""]),
+                                    *(visual_position if visual_position is not None else ["", "", ""]),
+                                    *(predicted_position if predicted_position is not None else ["", "", ""]),
                                     *(uncertainty_mm if args.fusion == "ekf" else ["", "", ""]),
                                     innovation_nis if innovation_nis is not None else "",
                                     timestamp-anchor_time if anchor_time is not None else "",
@@ -461,6 +470,7 @@ def main():
                "adaptive_color": args.adaptive_color,
                "brightness_gain": args.brightness_gain,
                "pose_mode": args.pose_mode,
+               "imu_clock": args.imu_clock,
                "match_mode": args.match_mode,
                "vision_every_n": args.vision_every_n,
                "position_smoothing": args.position_smoothing,

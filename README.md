@@ -2,6 +2,8 @@
 
 ## 色付きCADテンプレート実験ブランチ
 
+黄色4秒・16秒と紫24秒のずれに対し、Bluetoothのまとめ受信によるIMU時刻の乱れと、画像面補正が奥行きまで動かしていた問題を修正しました。録画試験の既定時計は `--imu-clock packet` で、結果名に `-packet-clock` が付きます。[原因・検証・制限](docs/reported_frame_diagnosis_20261208.md)を参照してください。
+
 この `experiment/color-cad-templates` ブランチでは、光源による陰影計算を使わず、左右Joy-Conの材質色または2色化した可視エッジを照合します。現在の既定 `--pose-mode exact` は、実際の3D姿勢でCADを透視投影し、IMUから合計5度以内で姿勢と位置を探索します。照合と表示に同じCAD・カメラ座標系を使います。以前の全周162視点の2Dテンプレート照合は `--pose-mode legacy` で比較できます。直接投影は重く、実時間動作は未達成です。修正内容と検証は [CADと出力姿勢の一致](docs/exact_pose_matching.md) を参照してください。
 
 ```powershell

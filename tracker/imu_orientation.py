@@ -23,7 +23,7 @@ def cad_front_anchor(visual_rotation):
 
 
 def orientation_at_frames(imu_path, frame_times, side, anchor_rotation, anchor_frame=0,
-                          body_frame_rotation=None):
+                          body_frame_rotation=None, clock='arrival'):
     """Return CAD-to-camera rotations. The first visual pose fixes global yaw.
 
     Gyro scale/axis conventions follow the experimental recorder profile. This
@@ -34,6 +34,11 @@ def orientation_at_frames(imu_path, frame_times, side, anchor_rotation, anchor_f
     if len(rows) < 2:
         raise ValueError(f"Insufficient IMU samples for {side}")
     times = np.asarray([float(r["estimated_s"]) for r in rows])
+    if clock == 'packet':
+        from .imu_timing import reconstruct_packet_clock
+        rows, times, _ = reconstruct_packet_clock(rows)
+    elif clock != 'arrival':
+        raise ValueError('Unknown IMU clock')
     if np.any(np.diff(times) < 0):
         raise ValueError(f"IMU timestamps out of order for {side}")
     gyro = np.asarray([[float(r["g" + axis + "_raw"]) for axis in "xyz"]
@@ -95,11 +100,16 @@ def orientation_at_frames(imu_path, frame_times, side, anchor_rotation, anchor_f
 
 
 def acceleration_at_frames(imu_path, frame_times, side, orientations,
-                           body_frame_rotation=None, gravity_frame=0):
+                           body_frame_rotation=None, gravity_frame=0, clock='arrival'):
     """Approximate gravity-subtracted acceleration in the camera frame (m/s²)."""
     with open(imu_path, newline="") as stream:
         rows = [r for r in csv.DictReader(stream) if r["side"] == side]
     times = np.asarray([float(r["estimated_s"]) for r in rows])
+    if clock == 'packet':
+        from .imu_timing import reconstruct_packet_clock
+        rows, times, _ = reconstruct_packet_clock(rows)
+    elif clock != 'arrival':
+        raise ValueError('Unknown IMU clock')
     raw = np.asarray([[float(r["a" + axis + "_raw"]) for axis in "xyz"]
                       for r in rows])
     sign = 1 if side == "left" else -1

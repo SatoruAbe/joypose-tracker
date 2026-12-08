@@ -80,7 +80,7 @@ class VisualInertialEKF:
         self.time_s = float(time_s)
         return self.position
 
-    def _update(self, observation, expected, jacobian, variance, gate):
+    def _update(self, observation, expected, jacobian, variance, gate, frozen=(), ray_ratio=None):
         residual = np.asarray(observation, float)-np.asarray(expected, float)
         r = np.eye(len(residual))*variance
         s = jacobian @ self.covariance @ jacobian.T + r
@@ -90,6 +90,16 @@ class VisualInertialEKF:
             self.last_rejection = "innovation"
             return False
         gain = np.linalg.solve(s, jacobian @ self.covariance).T
+        if ray_ratio is not None:
+            # Constrain the correction in (x/z, y/z, z), then map it back.
+            # Merely zeroing K_z can reverse the image-plane correction when
+            # position and depth are correlated. This preserves H @ K while
+            # moving the depth contribution into the X/Y correction.
+            gain[:2, :] -= np.asarray(ray_ratio)[:, None]*gain[2:3, :]
+        # Schmidt-style update: retain unobserved depth-related state while
+        # propagating its uncertainty through the Joseph covariance update.
+        if frozen:
+            gain[list(frozen), :] = 0.
         self.state += gain @ residual
         identity_minus = np.eye(9)-gain @ jacobian
         self.covariance = (identity_minus @ self.covariance @ identity_minus.T
@@ -110,7 +120,8 @@ class VisualInertialEKF:
         jacobian[0, :3] = [1/z, 0, -x/z**2]
         jacobian[1, :3] = [0, 1/z, -y/z**2]
         accepted = self._update(ray, [x/z, y/z], jacobian,
-                                (sigma_px/focal_px)**2, 9.21)
+                                (sigma_px/focal_px)**2, 9.21, frozen=(2, 5, 8),
+                                ray_ratio=(x/z, y/z))
         if accepted:
             self.last_visual_s = float(time_s)
             self._reacquire_ray = None

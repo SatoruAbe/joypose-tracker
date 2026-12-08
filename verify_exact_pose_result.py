@@ -14,21 +14,22 @@ from scipy.spatial.transform import Rotation
 from color_template_trial import prepare_imu
 
 
-def verify(stem, result):
+def verify(stem, result, clock='arrival'):
     times = np.loadtxt(str(stem) + '.frames.csv', delimiter=',', skiprows=1)[:, 1]
-    rotations, _, _, anchor = prepare_imu(times, stem)
+    rotations, _, _, anchor = prepare_imu(times, stem, clock)
     with result.open(newline='') as stream:
         rows = list(csv.DictReader(stream))
     keys = [(int(row['frame']), row['side']) for row in rows]
     expected = {(frame, side) for frame in range(len(times)) for side in 'LR'}
     if len(keys) != len(expected) or set(keys) != expected:
         raise ValueError('Result must contain exactly one row per frame and controller')
-    report = {'frames': len(times), 'anchor_frame': anchor, 'sides': {},
+    report = {'frames': len(times), 'anchor_frame': anchor, 'imu_clock': clock, 'sides': {},
               'meaning': 'Output/IMU consistency only; no real-object ground truth'}
     for side, letter in enumerate('LR'):
         selected = [row for row in rows if row['side'] == letter
                     and int(row['frame']) >= anchor]
         angles = []
+        ray_only_depth_checks = 0
         for row in selected:
             index = int(row['frame'])
             pose = np.array([float(row[k]) for k in ('rx', 'ry', 'rz', 'x', 'y', 'z')])
@@ -40,12 +41,17 @@ def verify(stem, result):
                 Rotation.from_matrix(rotations[side][index]).inv()).magnitude()))
             if angle > 5.00002 or abs(angle - float(row['view_error_deg'])) > 1e-5:
                 raise ValueError(f'IMU bound or logged angle mismatch at {index}/{letter}: {angle}')
+            if row.get('predicted_z') and row['status'] != 'VISION':
+                if abs(float(row['raw_z'])-float(row['predicted_z'])) > 1e-9:
+                    raise ValueError(f'Ray-only correction changed depth at {index}/{letter}')
+                ray_only_depth_checks += 1
             angles.append(angle)
         report['sides'][letter] = {
             'initialized_frames': len(selected),
             'states': dict(Counter(row['status'] for row in selected)),
             'imu_delta_deg_max': max(angles),
             'imu_delta_deg_p95': float(np.percentile(angles, 95)),
+            'ray_only_depth_checks': ray_only_depth_checks,
         }
     timing = np.array([[float(row[k]) for k in ('pose_ms', 'draw_ms')]
                        for row in rows if row['side'] == 'L'])
@@ -58,8 +64,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--recording-stem', required=True, type=Path)
     parser.add_argument('--result', required=True, type=Path)
+    parser.add_argument('--imu-clock', choices=('arrival', 'packet'), default='arrival')
     args = parser.parse_args()
-    report = verify(args.recording_stem, args.result)
+    report = verify(args.recording_stem, args.result, args.imu_clock)
     text = json.dumps(report, indent=2, ensure_ascii=False)
     args.result.with_suffix('.validation.json').write_text(text, encoding='utf-8')
     print(text)
