@@ -1,5 +1,11 @@
 # Joy-Con Markerless 6DoF Tracker — optical prototype
 
+## 現行の開発方針：マーカー追跡とiPhoneでのVR表示
+
+2026-12-08、追跡の主方式をARマーカーへ変更する方針を決定しました。[マーカー追跡・iPhone VR構想書](docs/marker_phone_vr_plan.md)に、頭部と左右Joy-Conの追跡、無料の映像転送候補、iPhoneジャイロの取得方法、SteamVR連携、段階的な検証計画をまとめています。iOSと所有済みのスマホ用ゴーグルを前提とし、iVRyは使用しません。
+
+現在は構想・設計段階です。以下はこれまでのマーカーレス実験の実装・検証記録であり、新しいマーカー方式やスマホHMDが実装済みという意味ではありません。
+
 ## 色付きCADテンプレート実験ブランチ
 
 黄色4秒・16秒と紫24秒のずれに対し、Bluetoothのまとめ受信によるIMU時刻の乱れと、画像面補正が奥行きまで動かしていた問題を修正しました。録画試験の既定時計は `--imu-clock packet` で、結果名に `-packet-clock` が付きます。[原因・検証・制限](docs/reported_frame_diagnosis_20261208.md)を参照してください。
