@@ -1,0 +1,154 @@
+import json
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+from scipy.spatial.transform import Rotation
+
+from tracker.markers import square_points
+from tracker.marker_imu import BodyFusion, PacketClock, calibrate_axes, translation_from_points, GYRO_SCALE
+
+
+CONFIG=json.loads((Path(__file__).resolve().parents[1]/'configs/cube_imu.json').read_text())
+K=np.array([[1400.,0,640],[0,1400.,360],[0,0,1]])
+
+
+def body():
+    cfg=dict(CONFIG['sides']['left'],gyro_to_body=np.eye(3).tolist(),visual_orientation=False)
+    b=BodyFusion(cfg)
+    b.imu(0,0,np.zeros(3),np.zeros(3));b.reference()
+    return b
+
+
+@pytest.mark.parametrize('tilt',[(0,0,0),(15,35,-20),(-40,70,0)])
+def test_joint_translation_with_known_imu_rotation(tilt):
+    R=(Rotation.from_euler('xyz',tilt,degrees=True)*Rotation.from_euler('x',180,degrees=True)).as_matrix()
+    truth=np.array([.02,-.03,.65]);points=[]
+    for spec in CONFIG['sides']['left']['markers'][:2]:
+        points.extend(square_points(.025)@np.array(spec['rotation']).T+spec['offset_m'])
+    points=np.array(points);dist=np.array([-.05,.01,.001,0,0])
+    corners=cv2.projectPoints(points,Rotation.from_matrix(R).as_rotvec(),truth,K,dist)[0]
+    estimated,error=translation_from_points(corners,points,R,K,dist)
+    assert np.linalg.norm(estimated-truth)<1e-6
+    assert error<1e-5
+
+
+def test_images_never_change_orientation_even_on_rejection():
+    b=body();R=b.R.copy();spec=b.config['markers'][0]
+    points=square_points(.025)+spec['offset_m']
+    corners=cv2.projectPoints(points,Rotation.from_matrix(R).as_rotvec(),np.array([.02,0,.5]),K,np.zeros(5))[0].reshape(4,2)
+    assert b.observe({11:corners},0,K,np.zeros(5))
+    assert np.array_equal(b.R,R)
+    corrupt=corners.copy();corrupt[0]+=[50,30]
+    assert not b.observe({11:corrupt},0,K,np.zeros(5))
+    assert np.array_equal(b.R,R)
+
+
+def test_gyro_propagates_without_images_and_position_expires():
+    b=body();initial=b.R.copy()
+    b.position=np.array([0.,0.,.5]);b.velocity=np.array([.1,0,0]);b.visual_time=0
+    for t in np.arange(.005,1.001,.005):
+        b.imu(t,t,[0,np.pi/2/GYRO_SCALE,0],[0,0,0])
+    angle=(Rotation.from_matrix(initial).inv()*Rotation.from_matrix(b.R)).magnitude()
+    assert np.isclose(angle,np.pi/2,atol=1e-6)
+    out=b.output(1.)
+    assert out['state']=='POSITION_HELD' and not out['position_valid']
+    assert out['rotation_valid']
+    assert np.allclose(out['position'],[.015,0,.5])
+
+
+@pytest.mark.parametrize('angles',[(10,25,40),(-90,0,180)])
+def test_axis_calibration_handles_different_left_right_mounts(angles):
+    G=Rotation.from_euler('xyz',angles,degrees=True).as_matrix()
+    raw_x=G.T@np.array([np.pi/2,0,0]);raw_y=G.T@np.array([0,np.pi/2,0])
+    assert np.allclose(calibrate_axes(raw_x,raw_y),G)
+    with pytest.raises(ValueError):calibrate_axes(raw_x,raw_x)
+    with pytest.raises(ValueError):calibrate_axes(raw_x*.1,raw_y)
+
+
+def packet(timer, arrival):
+    return [(arrival-(2-i)*.005,arrival,'left',timer,i,0,0,4096,10,20,30) for i in range(3)]
+
+
+def test_causal_clock_preserves_burst_samples_and_wrap():
+    c=PacketClock()
+    samples,reset=c.push(packet(253,10)+packet(0,10))
+    assert reset and len(samples)==6
+    times=np.array([s[0] for s in samples])
+    assert np.allclose(np.diff(times),.005)
+    later,reset=c.push(packet(3,10.015))
+    assert not reset and np.isclose(later[0][0]-times[-1],.005)
+    assert c.push(packet(3,10.016))[0]==[]
+    assert c.push(packet(100,11))[1]
+
+
+def test_initial_orientation_cannot_be_bootstrapped_from_image():
+    b=BodyFusion(CONFIG['sides']['left'])
+    assert not b.observe({11:np.array([[1,1],[40,1],[40,40],[1,40]])},0,K,np.zeros(5))
+    assert b.R is None
+    with pytest.raises(ValueError):b.reference()
+
+
+def test_mirror_matrices_rejected_and_mount_rotations_are_proper():
+    with pytest.raises(ValueError):BodyFusion(dict(CONFIG['sides']['right'],gyro_to_body=np.diag([-1,1,1]).tolist()))
+    for side in CONFIG['sides'].values():
+        for spec in side['markers']:
+            R=np.array(spec['rotation']);n=np.array(spec['offset_m'])
+            assert np.allclose(R.T@R,np.eye(3)) and np.isclose(np.linalg.det(R),1)
+            assert np.allclose(n,.0198*R[:,2])
+
+
+def test_state_roundtrip_preserves_replay_and_stale_imu():
+    b=body();b.imu(.005,.005,[100,0,0],[0,0,0])
+    restored=BodyFusion.restore(json.loads(json.dumps(b.dump())))
+    b.imu(.01,.01,[200,0,0],[0,0,0]);restored.imu(.01,.01,[200,0,0],[0,0,0])
+    assert np.allclose(b.R,restored.R)
+    assert not b.output(1.)['rotation_valid']
+
+
+def observations(R, t):
+    result={}
+    for spec in CONFIG['sides']['left']['markers'][:2]:
+        points=square_points(.025)@np.array(spec['rotation']).T+spec['offset_m']
+        result[spec['id']]=cv2.projectPoints(points,Rotation.from_matrix(R).as_rotvec(),t,K,np.zeros(5))[0].reshape(4,2)
+    return result
+
+
+def test_visual_pose_corrects_gyro_drift_when_enabled():
+    b=body();b.config['visual_orientation']=True
+    truth=(Rotation.from_euler('y',12,degrees=True)*Rotation.from_euler('x',180,degrees=True)).as_matrix()
+    b.R=(Rotation.from_euler('y',3,degrees=True).as_matrix()@truth)
+    b.history.clear();b.history.append((0,b.R.copy()))
+    before=Rotation.from_matrix(truth.T@b.R).magnitude()
+    assert b.observe(observations(truth,np.array([0.,0.,.5])),0,K,np.zeros(5))
+    assert Rotation.from_matrix(truth.T@b.R).magnitude()<before
+    assert np.linalg.norm(b.position-[0,0,.5])<1e-5
+
+
+def test_single_face_without_prior_does_not_initialize_orientation():
+    from tracker.marker_imu import cube_pose
+    R=Rotation.from_euler('x',180,degrees=True).as_matrix()
+    obs=observations(R,np.array([0.,0.,.5]))
+    assert cube_pose({11:obs[11]},CONFIG['sides']['left'],K,np.zeros(5),None) is None
+
+
+def test_synthetic_recording_and_raw_video_redetection(tmp_path):
+    import subprocess
+    import sys
+    root=Path(__file__).resolve().parents[1]
+    app=root/'marker_imu_tracker.py'
+    run=subprocess.run([sys.executable,str(app),'--demo','--headless','--seconds','1',
+                        '--output-dir',str(tmp_path)],cwd=root,capture_output=True,text=True,timeout=30)
+    assert run.returncode==0,run.stdout+run.stderr
+    session=next(tmp_path.glob('cube-imu-*'))
+    meta=json.loads((session/'recording.json').read_text())
+    assert meta['frames']>=5 and meta['imu_samples']['left']>=100
+    for flag in ([],['--redetect']):
+        replay=subprocess.run([sys.executable,str(app),'--replay',str(session),*flag],
+                              cwd=root,capture_output=True,text=True,timeout=30)
+        assert replay.returncode==0,replay.stdout+replay.stderr
+        report=json.loads((session/('replay-redetected.json' if flag else 'replay.json')).read_text())
+        assert report['frames']==meta['frames']
+        for states in report['states'].values():
+            assert states.get('TRACKED',0)/meta['frames']>.7

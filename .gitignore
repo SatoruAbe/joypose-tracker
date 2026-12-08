@@ -4,6 +4,7 @@ __pycache__/
 *.pyc
 calibration.npz
 settings.json
+settings/cube_imu_calibration.json
 recordings/
 models/switch.glb
 hand_landmarker.task
