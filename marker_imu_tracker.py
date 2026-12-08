@@ -1,6 +1,6 @@
 """Cube marker pose + Joy-Con IMU fusion, live and synchronized recording.
 
-Keys: B bias, X/Y axis calibration, C manual front reference, SPACE record, Q quit.
+Keys: B bias, X/Y axis calibration, C rearm automatic reference, SPACE record, Q quit.
 No CAD matching. --position-only disables visual rotation corrections.
 See docs/cube_marker_imu.md before mounting.
 """
@@ -20,7 +20,7 @@ from scipy.spatial.transform import Rotation
 
 from tracker.camera import capture
 from tracker.markers import Calibration, square_points
-from tracker.marker_imu import BodyFusion, PacketClock, calibrate_axes, GYRO_SCALE
+from tracker.marker_imu import BodyFusion, PacketClock, calibrate_axes, GYRO_SCALE, StillReference
 
 ROOT = Path(__file__).resolve().parent
 
@@ -105,7 +105,7 @@ class Session:
         if event['type'] == 'imu':
             self.imu_samples[event['side']] += 1
 
-    def frame(self, frame, timestamp, corners, camera_index):
+    def frame(self, frame, timestamp, corners, camera_index, observe_enabled=True):
         if self.writer is None:
             self.writer = cv2.VideoWriter(str(self.path/'raw.avi'), cv2.VideoWriter_fourcc(*'MJPG'),30,
                                          (frame.shape[1],frame.shape[0]))
@@ -113,7 +113,7 @@ class Session:
                 raise RuntimeError('Could not create synchronized video')
         self.writer.write(frame)
         self.event(dict(type='frame', index=len(self.times), camera_index=camera_index,
-                        time=timestamp, processed_at=time.monotonic(), corners=corners))
+                        time=timestamp, processed_at=time.monotonic(), corners=corners, observe_enabled=observe_enabled))
         self.times.append(timestamp)
 
     def output(self, now, bodies):
@@ -158,7 +158,9 @@ class Engine(threading.Thread):
         self.stop = threading.Event()
         self.latest = queue.Queue(maxsize=1)
         self.error = None
-        self.message = 'B: still 3s | X,Y: +90deg axis turns | C: front reference'
+        self.reference_gate = StillReference()
+        self.reference_pending = not args.demo
+        self.message = 'B/X/Y: axes | Hold 11 + 21 towards camera, still 1s'
         self.calibration_mode = None
         self.calibration_samples = None
         self.turns = {}
@@ -177,21 +179,19 @@ class Engine(threading.Thread):
             return
         if key in ('b','x','y'):
             if key=='b':self.turns.clear()
+            self.reference_pending = True
+            self.reference_gate.reset()
             self.calibration_mode = key
             self.calibration_deadline = now + (3 if key == 'b' else 4)
             self.calibration_samples = {s:[] for s in self.bodies}
             self.message = 'HOLD BOTH STILL' if key=='b' else f'TURN BOTH +90 DEG AROUND {key.upper()}, THEN HOLD'
         elif key == 'c':
-            if not all(b.last_received is not None and now-b.last_received<.15 and b.G is not None
-                       for b in self.bodies.values()):
-                self.message = 'C requires both LIVE IMUs and completed B/X/Y calibration'
-            else:
-                for body in self.bodies.values():
-                    body.reference()
-                self.message = 'Front reference set manually. SPACE: 3s then record 15s'
+            self.reference_pending = True
+            self.reference_gate.reset()
+            self.message = 'Hold 11 + 21 towards camera, still 1s'
         elif key == ' ':
-            if not all(b.output(now)['rotation_valid'] for b in self.bodies.values()):
-                self.message = 'Complete B/X/Y, then C with front faces parallel to camera'
+            if self.reference_pending or not all(b.output(now)['rotation_valid'] for b in self.bodies.values()):
+                self.message = 'Complete B/X/Y; hold 11 + 21 towards camera for 1s'
             else:
                 self.countdown = now + 3
                 self.message = 'Recording starts after 3s'
@@ -227,7 +227,7 @@ class Engine(threading.Thread):
                         self.bodies[side].G=rotation
                         self.bodies[side].config['gyro_to_body']=rotation.tolist()
                         self.bodies[side].discontinuity()
-                    self.message='Axes saved. Return front faces parallel to camera, rail UP; press C'
+                    self.message='Axes saved. Hold 11 + 21 towards camera, still 1s'
                 else:
                     self.message='X captured. Return FRONT; press Y, turn RIGHT edge AWAY +90deg, hold'
             self.save_calibration()
@@ -311,9 +311,25 @@ class Engine(threading.Thread):
                     last_index,frame_time,last_frame=current
                     K,dist=cal.for_frame((last_frame.shape[1],last_frame.shape[0]))
                     corners=self.detector.detect(last_frame)
-                    for body in self.bodies.values():
-                        body.observe(corners,frame_time-self.config['camera_delay_s'],K,dist)
-                    if self.session:self.session.frame(last_frame,frame_time,corners,last_index)
+                    observation_time = frame_time-self.config['camera_delay_s']
+                    if any(b.R is None for b in self.bodies.values()):
+                        self.reference_pending = True
+                    if self.reference_pending and not self.calibration_mode:
+                        references = self.reference_gate.update(self.bodies,corners,observation_time,K,dist)
+                        self.message = f'HOLD 11 + 21 STILL: {self.reference_gate.progress:.1f}/1.0s'
+                        if references is not None:
+                            for side,(R,p,error) in references.items():
+                                self.bodies[side].image_reference(R,p,error,observation_time)
+                            self.reference_pending = False
+                            self.reference_gate.reset()
+                            self.message = 'AUTO REFERENCE SET | SPACE: record'
+                            if self.session:
+                                self.session.event(dict(type='reference',states={s:b.dump() for s,b in self.bodies.items()}))
+                    observe_enabled = not self.reference_pending and not self.calibration_mode
+                    if observe_enabled:
+                        for body in self.bodies.values():
+                            body.observe(corners,observation_time,K,dist)
+                    if self.session:self.session.frame(last_frame,frame_time,corners,last_index,observe_enabled)
                 if self.session:
                     now=time.monotonic()
                     self.session.output(now,self.bodies)
@@ -370,7 +386,7 @@ def draw(item):
     visual_rotation=any(s.get('visual_orientation',True) for s in item['config']['sides'].values())
     lines=['IMU + marker POSE (no CAD)' if visual_rotation else 'IMU orientation / marker position ONLY','Origin: cube centre; camera XYZ (m)',
            'B: still 3s (bias)', 'X: TOP towards camera +90deg, hold 4s',
-           'Return FRONT; Y: RIGHT edge away +90deg', 'Return FRONT, rail UP; C: reference',
+           'Return FRONT; Y: RIGHT edge away +90deg', 'Hold 11 + 21 still 1s; C: rearm',
            'SPACE: countdown 3s, record | Q: quit','']
     for side,pose in item['poses'].items():
         lines += [f'{side}: {pose["state"]}',f'IMU: {"LIVE" if pose["imu_live"] else "NO DATA"}']
@@ -398,11 +414,14 @@ def replay(directory, redetect=False):
                 e=json.loads(line)
                 if e['type']=='imu':bodies[e['side']].imu(e['time'],e['received'],e['gyro'],e['accel'])
                 elif e['type']=='reset':bodies[e['side']].discontinuity()
+                elif e['type']=='reference':
+                    bodies={s:BodyFusion.restore(d) for s,d in e['states'].items()}
                 elif e['type']=='frame':
                     ok,frame=cap.read()
                     if not ok:raise RuntimeError('Replay video/event frame mismatch')
                     corners=detector.detect(frame) if redetect else {int(k):np.array(v) for k,v in e['corners'].items()}
-                    for body in bodies.values():body.observe(corners,e['time']-meta['config']['camera_delay_s'],K,dist)
+                    if e.get('observe_enabled',True):
+                        for body in bodies.values():body.observe(corners,e['time']-meta['config']['camera_delay_s'],K,dist)
                     poses={s:b.output(e.get('processed_at',e['time'])) for s,b in bodies.items()}
                     for s,pose in poses.items():states[s][pose['state']]=states[s].get(pose['state'],0)+1
                     panel=draw(dict(frame=frame,corners=corners,K=K,dist=dist,poses=poses,config=meta['config'],

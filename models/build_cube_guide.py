@@ -27,7 +27,7 @@ def main():
             draw.text((x+20,top+228),'↑ レール側' if col in (0,3) else '↑ 正面 ID14/24 側',font=font(22),fill='#0088aa')
     draw.text((35,855),'各30mm台座を30.2mm角のくぼみ中央に固定。黒枠は25mm。',font=font(26),fill='black')
     draw.text((35,905),'画像は貼り付け方向の見本です（印刷用実寸ではありません）。上面には貼りません。',font=font(23),fill='black')
-    draw.text((35,952),'基準姿勢：正面をカメラに平行に向け、レールを上にする。原点はキューブ中心。',font=font(23),fill='black')
+    draw.text((35,952),'自動初期化：底面11/21をカメラへ向け、両方1秒静止。原点はキューブ中心。',font=font(23),fill='black')
     image.save(root/'docs/images/cube_mounting_guide.png')
 
 

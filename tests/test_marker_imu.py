@@ -181,3 +181,49 @@ def test_assembled_photo_faces_fit_one_rigid_cube(photo):
                       bounds=([-np.inf]*5+[.04,500],[np.inf]*6+[3000]),max_nfev=400)
     assert np.sqrt(np.mean(np.sum(residual(fit.x).reshape(-1,2)**2,axis=1)))<3
     assert np.all((points@Rotation.from_rotvec(fit.x[:3]).as_matrix().T+fit.x[3:6])[:,2]>0)
+
+
+
+def auto_scene():
+    from tracker.marker_imu import StillReference
+    bodies={s:BodyFusion(dict(c,gyro_to_body=np.eye(3).tolist())) for s,c in CONFIG['sides'].items()}
+    pixels={};truth={}
+    for side,marker_id,x in [('left',11,-.06),('right',21,.06)]:
+        spec=next(m for m in bodies[side].config['markers'] if m['id']==marker_id)
+        Rm=Rotation.from_euler('x',180,degrees=True).as_matrix()
+        R=Rm@np.array(spec['rotation']).T;p=np.array([x,0,.5])
+        pixels[marker_id]=cv2.projectPoints(square_points(.025),Rotation.from_matrix(Rm).as_rotvec(),p,K,np.zeros(5))[0].reshape(4,2)
+        truth[side]=(R,p-R@np.array(spec['offset_m']))
+    return StillReference(),bodies,pixels,truth
+
+
+def tick_reference(gate,bodies,pixels,t):
+    for b in bodies.values():b.imu(t,t,[0,0,0],[0,0,0])
+    return gate.update(bodies,pixels,t,K,np.zeros(5))
+
+
+def test_auto_reference_waits_one_second_and_uses_bottom_face_transform():
+    gate,bodies,pixels,truth=auto_scene()
+    for t in np.arange(0,1,.05):assert tick_reference(gate,bodies,pixels,float(t)) is None
+    result=tick_reference(gate,bodies,pixels,1.)
+    assert result is not None
+    for side,(R,p,e) in result.items():
+        assert np.allclose(R,truth[side][0],atol=1e-5)
+        assert np.allclose(p,truth[side][1],atol=1e-5)
+        bodies[side].image_reference(R,p,e,1.)
+        assert bodies[side].output(1.)['state']=='TRACKED'
+
+
+@pytest.mark.parametrize('fault',['missing','translation','gyro','stale','uncalibrated','gap'])
+def test_auto_reference_rejects_motion_loss_and_unready_imu(fault):
+    gate,bodies,pixels,_=auto_scene()
+    for t in np.arange(0,.8,.05):tick_reference(gate,bodies,pixels,float(t))
+    for b in bodies.values():b.imu(.8,.8,[0,0,0],[0,0,0])
+    if fault=='missing':pixels.pop(21)
+    if fault=='translation':pixels[21]=pixels[21]+[10,0]
+    if fault=='gyro':bodies['right'].omega=np.array([.2,0,0])
+    if fault=='stale':bodies['right'].last_received=.1
+    if fault=='uncalibrated':bodies['right'].G=None
+    stamp=1. if fault=='gap' else .8
+    assert gate.update(bodies,pixels,stamp,K,np.zeros(5)) is None
+    assert gate.progress==0

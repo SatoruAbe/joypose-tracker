@@ -150,6 +150,54 @@ def cube_pose(detections, config, K, dist, prior=None):
     return best[1],best[2],best[3],multi,best[4]
 
 
+class StillReference:
+    """Both bottom markers, fresh calibrated IMUs, continuous stationary hold."""
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.started = self.last = None
+        self.anchor = {}
+        self.count = 0
+        self.progress = 0.
+
+    def update(self, bodies, corners, timestamp, K, dist):
+        poses = {}
+        if self.last is not None and not 0 < timestamp-self.last <= .15:
+            self.reset()
+        for side, marker_id in (('left',11),('right',21)):
+            b = bodies[side]
+            if (b.G is None or b.last_received is None or
+                    abs(timestamp-b.last_received) > .15 or
+                    np.linalg.norm(b.omega) > np.deg2rad(5) or marker_id not in corners):
+                self.reset(); return None
+            pixels = np.asarray(corners[marker_id],float)
+            size = np.min(np.linalg.norm(np.roll(pixels,-1,axis=0)-pixels,axis=1))
+            candidates = pose_candidates(pixels,b.config['marker_side_m'],K,dist)
+            if size < 40 or not candidates or candidates[0].error_px > 2:
+                self.reset(); return None
+            c = candidates[0]
+            Rm = Rotation.from_rotvec(c.rvec).as_matrix()
+            if -Rm[2,2] < np.cos(np.deg2rad(20)):
+                self.reset(); return None
+            if any(other.error_px-c.error_px < .25 and
+                   Rotation.from_matrix(Rm.T@Rotation.from_rotvec(other.rvec).as_matrix()).magnitude()>np.deg2rad(10)
+                   for other in candidates[1:]):
+                self.reset(); return None
+            spec = next(s for s in b.config['markers'] if s['id']==marker_id)
+            R = Rm @ np.asarray(spec['rotation']).T
+            poses[side] = (R,c.tvec-R@np.asarray(spec['offset_m']),c.error_px)
+            if side in self.anchor and np.max(np.linalg.norm(pixels-self.anchor[side],axis=1)) > max(2.5,size*.05):
+                self.reset(); return None
+        if self.started is None:
+            self.started = timestamp
+            self.anchor = {s:np.asarray(corners[i]).copy() for s,i in (('left',11),('right',21))}
+        self.last = timestamp
+        self.count += 1
+        self.progress = min(1.,timestamp-self.started)
+        return poses if self.progress >= 1. and self.count >= 10 else None
+
+
 class BodyFusion:
     def __init__(self, config):
         self.config = copy.deepcopy(config)
@@ -168,7 +216,7 @@ class BodyFusion:
         self.velocity = np.zeros(3)
         self.error = None
         self.visual_rotation_deg = None
-        self.reason = 'CALIBRATE_IMU_AXES' if self.G is None else 'PRESS_C_REFERENCE'
+        self.reason = 'CALIBRATE_IMU_AXES' if self.G is None else 'HOLD_11_21_STILL'
 
     def reference(self):
         if self.G is None:
@@ -183,11 +231,26 @@ class BodyFusion:
             self.history.append((self.last_imu, self.R.copy()))
         self.reason = 'WAIT_MARKER'
 
+    def image_reference(self, R, position, error, timestamp):
+        """Initialize at observation time, then bridge the short IMU time offset."""
+        self.R = R.copy()
+        self.history.clear()
+        self.history.append((timestamp,R.copy()))
+        if self.last_imu is not None and self.last_imu > timestamp:
+            self.R = R @ Rotation.from_rotvec(self.omega*min(.15,self.last_imu-timestamp)).as_matrix()
+            self.history.append((self.last_imu,self.R.copy()))
+        self.gravity = None
+        self.position = position.copy()
+        self.velocity[:] = 0
+        self.error = error
+        self.visual_time = timestamp
+        self.reason = 'TRACKED'
+
     def discontinuity(self):
         self.R = None
         self.history.clear()
         self.last_imu = None
-        self.reason = 'IMU_GAP_PRESS_C'
+        self.reason = 'IMU_GAP_HOLD_11_21'
 
     def imu(self, timestamp, received, gyro_raw, accel_raw):
         dt = 0 if self.last_imu is None else timestamp-self.last_imu
