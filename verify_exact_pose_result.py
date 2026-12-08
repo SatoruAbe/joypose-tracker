@@ -28,8 +28,11 @@ def verify(stem, result, clock='arrival'):
     for side, letter in enumerate('LR'):
         selected = [row for row in rows if row['side'] == letter
                     and int(row['frame']) >= anchor]
+        selected.sort(key=lambda row: int(row['frame']))
         angles = []
         ray_only_depth_checks = 0
+        held_depth_checks = 0
+        previous_depth = None
         for row in selected:
             index = int(row['frame'])
             pose = np.array([float(row[k]) for k in ('rx', 'ry', 'rz', 'x', 'y', 'z')])
@@ -45,6 +48,12 @@ def verify(stem, result, clock='arrival'):
                 if abs(float(row['raw_z'])-float(row['predicted_z'])) > 1e-9:
                     raise ValueError(f'Ray-only correction changed depth at {index}/{letter}')
                 ray_only_depth_checks += 1
+            if (row.get('depth_age_s') and float(row['depth_age_s']) > .25
+                    and previous_depth is not None):
+                if abs(float(row['raw_z'])-previous_depth) > 1e-9:
+                    raise ValueError(f'Held depth changed at {index}/{letter}')
+                held_depth_checks += 1
+            previous_depth = float(row['raw_z'])
             angles.append(angle)
         report['sides'][letter] = {
             'initialized_frames': len(selected),
@@ -52,6 +61,7 @@ def verify(stem, result, clock='arrival'):
             'imu_delta_deg_max': max(angles),
             'imu_delta_deg_p95': float(np.percentile(angles, 95)),
             'ray_only_depth_checks': ray_only_depth_checks,
+            'held_depth_checks': held_depth_checks,
         }
     timing = np.array([[float(row[k]) for k in ('pose_ms', 'draw_ms')]
                        for row in rows if row['side'] == 'L'])

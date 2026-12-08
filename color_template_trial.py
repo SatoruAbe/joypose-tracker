@@ -32,7 +32,7 @@ from tracker.visual_inertial_ekf import VisualInertialEKF
 STEM = Path("recordings/joycon-test-20261207-005722")
 
 
-def color_candidates(frame, side):
+def color_candidates(frame, side, combine_fragments=False):
     if side == 0:
         contours = purple_candidates(frame)
     else:
@@ -44,7 +44,11 @@ def color_candidates(frame, side):
     if not contours:
         return []
     largest_area = max(cv2.contourArea(c) for c in contours)
-    return [c for c in contours if cv2.contourArea(c) >= .35*largest_area]
+    selected = [c for c in contours if cv2.contourArea(c) >= .35*largest_area]
+    if combine_fragments:
+        from tracker.color_fragments import merge_nearby_fragments
+        selected = merge_nearby_fragments(selected)
+    return selected
 
 
 def prepare_imu(times, stem=STEM, clock='arrival'):
@@ -129,13 +133,14 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                     results.append(("WAIT_ANCHOR", None, None,
                         Rotation.from_matrix(raw_imu).as_rotvec(), template_id,
                         roll_deg, None, None, None, view_error, None,
-                        np.full(3, np.nan), None, None, None))
+                        np.full(3, np.nan), None, None, None, None))
                     continue
                 orientation = anchors[side].predict(raw_imu)
                 candidate = None
                 contours = []
                 if (index-anchor_frame) % vision_every_n == 0:
-                    contours = color_candidates(frame, side)
+                    contours = color_candidates(frame, side,
+                        combine_fragments=getattr(banks[side], 'mesh', None) is not None)
                     if previous[side] is not None:
                         centre = cv2.projectPoints(np.zeros((1, 3)),
                             previous[side][:3], previous[side][3:], K, DIST)[0].ravel()
@@ -274,7 +279,8 @@ def pose_worker(inputs, outputs, stop, banks, rotations, accelerations,
                 results.append((status, position, raw_position, rvec, template_id, roll_deg,
                                 score, support, coverage, view_error,
                                 anchors[side].last_update_s,
-                                uncertainty_mm, innovation_nis, measured, predicted))
+                                uncertainty_mm, innovation_nis, measured, predicted,
+                                timestamp-ekfs[side].last_depth_s if fusion == 'ekf' else None))
             result = (index, timestamp, panel, results,
                       (time.perf_counter()-started)*1000)
             while not stop.is_set():
@@ -386,6 +392,7 @@ def main():
                       "view_error_deg", "rx", "ry", "rz",
                       "x", "y", "z", "raw_x", "raw_y", "raw_z",
                       "vision_x", "vision_y", "vision_z", "predicted_x", "predicted_y", "predicted_z",
+                      "depth_age_s",
                       "sigma_x_mm", "sigma_y_mm", "sigma_z_mm", "innovation_nis",
                       "anchor_age_s", "pose_ms",
                       "draw_ms", "video_write_ms"])
@@ -403,7 +410,7 @@ def main():
                         (12, 28), cv2.FONT_HERSHEY_SIMPLEX, .7, (255, 255, 255), 2)
             for side, (status, position, raw_position, rvec, template_id, roll_deg, score, support, coverage,
                        view_error, anchor_time, uncertainty_mm, innovation_nis,
-                       visual_position, predicted_position) in enumerate(results):
+                       visual_position, predicted_position, depth_age) in enumerate(results):
                 if position is not None:
                     mask = draw_color_template(panel, banks[side], template_id,
                                                roll_deg, np.r_[rvec, position],
@@ -427,6 +434,9 @@ def main():
                     cv2.putText(panel, f"XYZ {position[0]:+.3f} {position[1]:+.3f} {position[2]:+.3f}m",
                                 (width-470, 69+side*55),
                                 cv2.FONT_HERSHEY_SIMPLEX, .5, (255, 255, 255), 1)
+                    if depth_age is not None and depth_age > .25:
+                        cv2.putText(panel, 'Z HOLD', (width-90, 69+side*55),
+                                    cv2.FONT_HERSHEY_SIMPLEX, .5, (0, 190, 255), 1)
                 rows_to_log.append([index, timestamp, "LR"[side], status, template_id,
                                     roll_deg,
                                     score if score is not None else "",
@@ -438,6 +448,7 @@ def main():
                                     *(raw_position if raw_position is not None else ["", "", ""]),
                                     *(visual_position if visual_position is not None else ["", "", ""]),
                                     *(predicted_position if predicted_position is not None else ["", "", ""]),
+                                    depth_age if depth_age is not None else "",
                                     *(uncertainty_mm if args.fusion == "ekf" else ["", "", ""]),
                                     innovation_nis if innovation_nis is not None else "",
                                     timestamp-anchor_time if anchor_time is not None else "",

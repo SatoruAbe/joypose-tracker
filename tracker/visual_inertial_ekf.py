@@ -49,6 +49,8 @@ class VisualInertialEKF:
         # A packet gap has unknown motion. Integrate at most 0.2 s, but grow
         # uncertainty over the entire gap rather than pretending it was short.
         integration_dt = min(dt, .2)
+        old_depth = self.state[2]
+        hold_depth = time_s-self.last_depth_s > self.visual_timeout_s
         a = (acceleration - self.state[6:9])*.3
         a *= min(1., 6./max(np.linalg.norm(a), 1e-12))
         self.state[:3] += self.state[3:6]*integration_dt + .5*a*integration_dt**2
@@ -63,17 +65,26 @@ class VisualInertialEKF:
         self.state[2] = np.clip(self.state[2],
                                 max(.2, self.initial_position[2]-.35),
                                 self.initial_position[2]+.35)
+        if hold_depth:
+            self.state[2] = old_depth
+            self.state[5] = 0.
         f = np.eye(9)
         f[:3, 3:6] = np.eye(3)*integration_dt
         f[:3, 6:9] = -np.eye(3)*.15*integration_dt**2
         f[3:6, 3:6] = np.eye(3)*np.exp(-integration_dt/.45)
         f[3:6, 6:9] = -np.eye(3)*.3*integration_dt*np.exp(-integration_dt/.45)
+        if hold_depth:
+            f[2, :] = 0.; f[2, 2] = 1.
+            f[5, :] = 0.
         g = np.zeros((9, 6))
         g[:3, :3] = np.eye(3)*.5*integration_dt**2
         g[3:6, :3] = np.eye(3)*integration_dt
         g[6:9, 3:6] = np.eye(3)*np.sqrt(dt)
         q = np.diag([self.acceleration_noise**2]*3 + [self.bias_walk**2]*3)
         self.covariance = f @ self.covariance @ f.T + g @ q @ g.T
+        if hold_depth:
+            # Held output is not evidence that the real depth stayed fixed.
+            self.covariance[2, 2] += .2**2*dt
         if dt > integration_dt:
             self.covariance[:6, :6] += np.eye(6)*(dt-integration_dt)*.05
         self.covariance = (self.covariance+self.covariance.T)*.5

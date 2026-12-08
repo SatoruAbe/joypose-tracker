@@ -82,3 +82,19 @@ def test_depth_correlations_cannot_reverse_the_ray_correction():
     assert filt.position[2]==1.
     assert np.linalg.norm(filt.position[:2]/filt.position[2]-target)<before
     assert np.linalg.eigvalsh(filt.covariance).min()>=-1e-12
+
+
+def test_depth_prediction_expires_independently_of_xy_visibility():
+    filt=VisualInertialEKF([0.,0.,.7])
+    for tick in range(1,8):
+        filt.predict(tick*.03,[0.,0.,1.])
+    last=filt.position[2]
+    variance=filt.covariance[2,2]
+    for tick in range(9,100):
+        t=tick*.03
+        filt.predict(t,[0.,0.,1.])
+        assert filt.update_ray(t,[0.,0.])
+        assert filt.position[2]==last
+    assert filt.covariance[2,2]>variance
+    assert filt.update_depth(3.,last+.02)
+    assert filt.last_depth_s==3.
