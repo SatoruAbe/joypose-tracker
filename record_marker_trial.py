@@ -15,7 +15,7 @@ from tracker.camera import capture
 from tracker.markers import Calibration, MarkerTracker
 
 
-def record(path, seconds=15, countdown=5, demo=False):
+def record(path, seconds=15, countdown=3, demo=False):
     from tracker.marker_synthetic import demo_frame
     cap, writer = None, None
     times = []
@@ -25,6 +25,7 @@ def record(path, seconds=15, countdown=5, demo=False):
             cv2.namedWindow('Marker recording', cv2.WINDOW_NORMAL)
             cv2.resizeWindow('Marker recording', 1280, 720)
         ready, first = None, None
+        announced = False
         while True:
             if demo:
                 frame = demo_frame(len(times))[0]
@@ -33,10 +34,13 @@ def record(path, seconds=15, countdown=5, demo=False):
                 if not ok:
                     raise RuntimeError('Camera frame unavailable')
             now = time.perf_counter()
-            if ready is None:
-                ready = now + countdown
-                print(f'Camera ready; recording begins in {countdown}s', flush=True)
-            if now >= ready:
+            if not announced:
+                print('Camera ready; SPACE: start countdown, Q/Esc: cancel', flush=True)
+                announced = True
+                if demo:
+                    # Headless synthetic smoke tests do not have a keyboard window.
+                    ready = now + countdown
+            if ready is not None and now >= ready:
                 if first is None:
                     first = now
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -51,12 +55,21 @@ def record(path, seconds=15, countdown=5, demo=False):
                 times.append(now - first)
             if not demo:
                 preview = frame.copy()
-                text = (f'START IN {max(0, ready-now):.1f}s - show both markers' if first is None
-                        else f'REC {now-first:.1f} / {seconds:.0f}s - Q: stop')
+                if ready is None:
+                    text = 'SPACE: start  |  Q/Esc: cancel - show both markers'
+                elif first is None:
+                    text = f'START IN {int(np.ceil(max(0, ready-now)))} - show both markers'
+                else:
+                    text = f'REC {now-first:.1f} / {seconds:.0f}s - Q: stop'
+                cv2.rectangle(preview, (0, 0), (frame.shape[1], 60), (0, 0, 0), -1)
                 cv2.putText(preview, text, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, .9, (0, 0, 255), 2)
                 cv2.imshow('Marker recording', preview)
-                if cv2.waitKey(1) & 255 in (ord('q'), 27):
+                key = cv2.waitKey(1) & 255
+                if key in (ord('q'), 27):
                     break
+                if key == 32 and ready is None:
+                    ready = time.perf_counter() + countdown
+                    print(f'SPACE pressed; recording begins in {countdown:g}s', flush=True)
                 if cv2.getWindowProperty('Marker recording', cv2.WND_PROP_VISIBLE) < 1:
                     break
             else:
@@ -70,8 +83,6 @@ def record(path, seconds=15, countdown=5, demo=False):
             cv2.destroyAllWindows()
         if times:
             path.with_suffix('.timestamps.json').write_text(json.dumps(times), encoding='utf-8')
-    if not times:
-        raise RuntimeError('No frames recorded')
     return times
 
 
@@ -192,7 +203,7 @@ def summarize(measurements, times):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--seconds', type=float, default=15)
-    p.add_argument('--countdown', type=float, default=5)
+    p.add_argument('--countdown', type=float, default=3, help='Seconds after SPACE (default: 3)')
     p.add_argument('--analyze', type=Path)
     p.add_argument('--demo', action='store_true')
     args = p.parse_args()
@@ -200,4 +211,7 @@ if __name__ == '__main__':
         p.error('seconds must be positive; countdown must be nonnegative')
     path = args.analyze or Path(f'recordings/marker-trial-{datetime.now():%Y%m%d-%H%M%S}.avi')
     times = None if args.analyze else record(path, args.seconds, args.countdown, args.demo)
-    analyze(path, times, demo=args.demo)
+    if args.analyze or times:
+        analyze(path, times, demo=args.demo)
+    else:
+        print('Cancelled before recording; no video saved.')

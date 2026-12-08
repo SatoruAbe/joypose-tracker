@@ -87,10 +87,10 @@ RPYには±180度での表示折り返しと特異姿勢がある。連続姿勢
 
 ## 実機なし・録画での検証
 
-15秒の実写試験は、他のカメラ利用プログラムを終了して次を実行する。カメラの初期化後に5秒カウントし、元動画（MJPEG AVI）と各フレームのホスト読み取り時刻を保存する。録画終了後に全フレームを再解析し、軸付きMP4・観測CSV・集計JSONを生成する。
+15秒の実写試験は、他のカメラ利用プログラムを終了して次を実行する。カメラの初期化後はプレビューで待機する。録画画面を選択してスペースキーを押すと3秒カウントし、元動画（MJPEG AVI）と各フレームのホスト読み取り時刻を保存する。録画終了後に全フレームを再解析し、軸付きMP4・観測CSV・集計JSONを生成する。カウント中のスペース連打では時間を延長しない。開始前のQ/Esc・×は保存せず中止、録画中の中止はその時点まで保存する。IMUは使用していないため、IMUリセット処理は行わない。
 
 ```powershell
-.\.venv\Scripts\python.exe record_marker_trial.py --seconds 15 --countdown 5
+.\.venv\Scripts\python.exe record_marker_trial.py --seconds 15 --countdown 3
 # 同じ素材の再解析（隣接する .timestamps.json が必要）
 .\.venv\Scripts\python.exe record_marker_trial.py --analyze recordings/marker-trial-日時.avi
 ```
