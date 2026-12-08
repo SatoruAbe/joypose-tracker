@@ -140,9 +140,11 @@ class Engine(threading.Thread):
     def __init__(self, args):
         super().__init__(daemon=True, name='imu-fusion-120Hz')
         self.args = args
+        self.bias_calibrated = bool(args.demo)
         self.config = json.loads(args.config.read_text(encoding='utf-8'))
         if args.calibration.exists() and not args.demo:
             calibration = json.loads(args.calibration.read_text(encoding='utf-8'))
+            self.bias_calibrated = all(calibration[s].get('bias_calibrated',False) for s in ('left','right'))
             # An IMU calibration file only supplies IMU values; mounting geometry is explicit.
             for side in ('left','right'):
                 for field in ('gyro_to_body','gyro_bias_raw'):
@@ -161,7 +163,7 @@ class Engine(threading.Thread):
         self.error = None
         self.reference_gate = StillReference()
         self.reference_pending = not args.demo
-        self.message = 'B/X/Y: axes | Hold 11 + 21 towards camera, still 1s'
+        self.message = 'B: stationary bias | SPACE: record video + raw IMU'
         self.calibration_mode = None
         self.calibration_samples = None
         self.turns = {}
@@ -170,7 +172,7 @@ class Engine(threading.Thread):
         self.last_saved = None
 
     def save_calibration(self):
-        data = {s:dict(gyro_to_body=None if b.G is None else b.G.tolist(),gyro_bias_raw=b.bias.tolist())
+        data = {s:dict(gyro_to_body=None if b.G is None else b.G.tolist(),gyro_bias_raw=b.bias.tolist(),bias_calibrated=self.bias_calibrated)
                 for s,b in self.bodies.items()}
         self.args.calibration.parent.mkdir(parents=True,exist_ok=True)
         self.args.calibration.write_text(json.dumps(data,indent=2),encoding='utf-8')
@@ -179,7 +181,9 @@ class Engine(threading.Thread):
         if self.session or self.countdown is not None or self.calibration_mode:
             return
         if key in ('b','x','y'):
-            if key=='b':self.turns.clear()
+            if key=='b':
+                self.turns.clear()
+                self.bias_calibrated = False
             self.reference_pending = True
             self.reference_gate.reset()
             self.calibration_mode = key
@@ -191,8 +195,10 @@ class Engine(threading.Thread):
             self.reference_gate.reset()
             self.message = 'Hold 11 + 21 towards camera, still 1s'
         elif key == ' ':
-            if self.reference_pending or not all(b.output(now)['rotation_valid'] for b in self.bodies.values()):
-                self.message = 'Complete B/X/Y; hold 11 + 21 towards camera for 1s'
+            if not self.bias_calibrated:
+                self.message = 'Press B and hold both still for 3s first'
+            elif not all(b.output(now)['imu_live'] for b in self.bodies.values()):
+                self.message = 'Recording needs both IMUs LIVE'
             else:
                 self.countdown = now + 3
                 self.message = 'Recording starts after 3s'
@@ -219,7 +225,8 @@ class Engine(threading.Thread):
                     self.bodies[side].bias=bias
                     self.bodies[side].config['gyro_bias_raw']=bias.tolist()
                     self.bodies[side].discontinuity()
-                self.message='Bias saved. Front pose, press X, tilt TOP TOWARDS camera +90deg, hold'
+                self.bias_calibrated = True
+                self.message='B READY. SPACE: record video + raw IMU (X/Y optional)'
             else:
                 self.turns[mode]=values
                 if 'x' in self.turns and 'y' in self.turns:
@@ -315,7 +322,11 @@ class Engine(threading.Thread):
                     observation_time = frame_time-self.config['camera_delay_s']
                     if any(b.R is None for b in self.bodies.values()):
                         self.reference_pending = True
-                    if self.reference_pending and not self.calibration_mode:
+                    axes_ready = all(b.G is not None for b in self.bodies.values())
+                    if self.reference_pending and not self.calibration_mode and not axes_ready:
+                        self.message = ('B READY. SPACE: record video + raw IMU' if self.bias_calibrated
+                                        else 'Press B; hold both still for 3s')
+                    if self.reference_pending and not self.calibration_mode and axes_ready:
                         references = self.reference_gate.update(self.bodies,corners,observation_time,K,dist)
                         self.message = f'{self.reference_gate.reason} | {self.reference_gate.progress:.1f}/1.0s'
                         if references is not None:
@@ -348,7 +359,8 @@ class Engine(threading.Thread):
                     if self.session:status=f'RECORDING {now-self.session.started:.1f}/{self.args.seconds:g}s'
                     item=dict(frame=last_frame,corners=corners,K=K,dist=dist,message=status,
                               poses={s:b.output(now) for s,b in self.bodies.items()},config=self.config,
-                              calib_assumed=cal.assumed_size)
+                              calib_assumed=cal.assumed_size,
+                              axes_ready=all(b.G is not None for b in self.bodies.values()))
                     try:self.latest.get_nowait()
                     except queue.Empty:pass
                     self.latest.put_nowait(item);last_draw=now
@@ -386,7 +398,7 @@ def draw(item):
     panel=np.zeros((max(720,h),w+520,3),np.uint8);panel[:h,:w]=image
     visual_rotation=any(s.get('visual_orientation',True) for s in item['config']['sides'].values())
     lines=['IMU + marker POSE (no CAD)' if visual_rotation else 'IMU orientation / marker position ONLY','Origin: cube centre; camera XYZ (m)',
-           'B: still 3s (bias)', 'X: TOP towards camera +90deg, hold 4s',
+           'B: still 3s, then SPACE to record', 'Optional X: TOP towards camera +90deg',
            'Return FRONT; Y: RIGHT edge away +90deg', 'Hold 11 + 21 still 1s; C: rearm',
            'SPACE: countdown 3s, record | Q: quit','']
     for side,pose in item['poses'].items():
@@ -397,6 +409,8 @@ def draw(item):
         if pose['error_px'] is not None:lines += [f'Reprojection {pose["error_px"]:.2f}px | age {pose["visual_age_s"]:.2f}s']
         lines += ['']
     lines += ['CALIB SIZE ASSUMED 1280x720' if item.get('calib_assumed') else 'Calibration loaded']
+    if not item.get('axes_ready',all(s.get('gyro_to_body') is not None for s in item['config']['sides'].values())):
+        lines += ['RAW RECORDING AVAILABLE AFTER B', 'POSE UNCALIBRATED (X/Y not completed)']
     lines += textwrap.wrap(item['message'],width=52)
     for i,line in enumerate(lines):cv2.putText(panel,line,(w+10,25+i*27),0,.48,(230,230,230),1,cv2.LINE_AA)
     return panel

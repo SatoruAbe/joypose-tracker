@@ -245,3 +245,42 @@ def test_auto_reference_reports_uncalibrated_axes():
     bodies['left'].G=None
     assert tick_reference(gate,bodies,pixels,0.) is None
     assert gate.reason=='LEFT: COMPLETE B/X/Y AXIS CALIBRATION'
+
+
+
+def test_b_only_calibration_unlocks_raw_recording_without_axes(tmp_path):
+    from argparse import Namespace
+    from marker_imu_tracker import Engine
+    args=Namespace(demo=False,position_only=False,
+                   config=Path(__file__).resolve().parents[1]/'configs/cube_imu.json',
+                   calibration=tmp_path/'calibration.json')
+    engine=Engine(args)
+    for b in engine.bodies.values():b.imu(0,0,[0,0,0],[0,0,4096])
+    engine.command(' ',0)
+    assert engine.countdown is None
+    engine.command('b',0)
+    engine.calibration_samples={side:[(i*.005,np.array([2.,3.,4.]),np.array([0.,0.,4096.])) for i in range(601)] for side in engine.bodies}
+    engine.finish_calibration()
+    assert engine.bias_calibrated
+    assert all(b.G is None and b.R is None for b in engine.bodies.values())
+    for b in engine.bodies.values():b.imu(3,3,[2,3,4],[0,0,4096])
+    engine.command(' ',3)
+    assert engine.countdown==6
+    assert engine.reference_pending  # Recording no longer requires pose initialization.
+    restored=Engine(args)
+    assert restored.bias_calibrated and all(b.G is None for b in restored.bodies.values())
+    restored.command(' ',10)
+    assert restored.countdown is None and 'LIVE' in restored.message
+
+
+def test_failed_b_calibration_does_not_unlock_recording(tmp_path):
+    from argparse import Namespace
+    from marker_imu_tracker import Engine
+    engine=Engine(Namespace(demo=False,position_only=False,
+                           config=Path(__file__).resolve().parents[1]/'configs/cube_imu.json',
+                           calibration=tmp_path/'calibration.json'))
+    engine.command('b',0)
+    engine.finish_calibration()
+    assert not engine.bias_calibrated
+    engine.command(' ',3)
+    assert engine.countdown is None
