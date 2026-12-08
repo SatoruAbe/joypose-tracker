@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import queue
 import threading
+import textwrap
 import time
 
 import cv2
@@ -316,7 +317,7 @@ class Engine(threading.Thread):
                         self.reference_pending = True
                     if self.reference_pending and not self.calibration_mode:
                         references = self.reference_gate.update(self.bodies,corners,observation_time,K,dist)
-                        self.message = f'HOLD 11 + 21 STILL: {self.reference_gate.progress:.1f}/1.0s'
+                        self.message = f'{self.reference_gate.reason} | {self.reference_gate.progress:.1f}/1.0s'
                         if references is not None:
                             for side,(R,p,error) in references.items():
                                 self.bodies[side].image_reference(R,p,error,observation_time)
@@ -395,7 +396,8 @@ def draw(item):
             q=Rotation.from_matrix(pose['R']).as_quat();lines+=['q xyzw: '+' '.join(f'{v:+.3f}' for v in q)]
         if pose['error_px'] is not None:lines += [f'Reprojection {pose["error_px"]:.2f}px | age {pose["visual_age_s"]:.2f}s']
         lines += ['']
-    lines += ['CALIB SIZE ASSUMED 1280x720' if item.get('calib_assumed') else 'Calibration loaded',item['message']]
+    lines += ['CALIB SIZE ASSUMED 1280x720' if item.get('calib_assumed') else 'Calibration loaded']
+    lines += textwrap.wrap(item['message'],width=52)
     for i,line in enumerate(lines):cv2.putText(panel,line,(w+10,25+i*27),0,.48,(230,230,230),1,cv2.LINE_AA)
     return panel
 

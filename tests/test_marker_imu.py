@@ -220,10 +220,28 @@ def test_auto_reference_rejects_motion_loss_and_unready_imu(fault):
     for t in np.arange(0,.8,.05):tick_reference(gate,bodies,pixels,float(t))
     for b in bodies.values():b.imu(.8,.8,[0,0,0],[0,0,0])
     if fault=='missing':pixels.pop(21)
-    if fault=='translation':pixels[21]=pixels[21]+[10,0]
-    if fault=='gyro':bodies['right'].omega=np.array([.2,0,0])
+    if fault=='translation':pixels[21]=pixels[21]+[30,0]
+    if fault=='gyro':bodies['right'].omega=np.array([.5,0,0])
     if fault=='stale':bodies['right'].last_received=.1
     if fault=='uncalibrated':bodies['right'].G=None
     stamp=1. if fault=='gap' else .8
     assert gate.update(bodies,pixels,stamp,K,np.zeros(5)) is None
     assert gate.progress==0
+
+
+
+def test_auto_reference_accepts_moderate_hand_tremor():
+    gate,bodies,pixels,_=auto_scene()
+    result=None
+    for t in np.arange(0,1.01,.05):
+        for b in bodies.values():b.imu(float(t),float(t),[0,0,0],[0,0,0]);b.omega=np.array([.2,0,0])
+        jitter={i:p+np.array([5*np.sin(t*10),2*np.cos(t*10)]) for i,p in pixels.items()}
+        result=gate.update(bodies,jitter,float(t),K,np.zeros(5))
+    assert result is not None
+
+
+def test_auto_reference_reports_uncalibrated_axes():
+    gate,bodies,pixels,_=auto_scene()
+    bodies['left'].G=None
+    assert tick_reference(gate,bodies,pixels,0.) is None
+    assert gate.reason=='LEFT: COMPLETE B/X/Y AXIS CALIBRATION'

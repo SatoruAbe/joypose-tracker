@@ -160,41 +160,55 @@ class StillReference:
         self.anchor = {}
         self.count = 0
         self.progress = 0.
+        self.reason = 'SHOW 11 + 21'
+
+    def reject(self, reason):
+        self.reset()
+        self.reason = reason
+        return None
 
     def update(self, bodies, corners, timestamp, K, dist):
         poses = {}
-        if self.last is not None and not 0 < timestamp-self.last <= .15:
+        if self.last is not None and not 0 < timestamp-self.last <= .25:
             self.reset()
         for side, marker_id in (('left',11),('right',21)):
             b = bodies[side]
-            if (b.G is None or b.last_received is None or
-                    abs(timestamp-b.last_received) > .15 or
-                    np.linalg.norm(b.omega) > np.deg2rad(5) or marker_id not in corners):
-                self.reset(); return None
+            label = side.upper()
+            if b.G is None:
+                return self.reject(f'{label}: COMPLETE B/X/Y AXIS CALIBRATION')
+            if b.last_received is None or abs(timestamp-b.last_received) > .15:
+                return self.reject(f'{label}: WAIT FOR FRESH IMU')
+            if np.linalg.norm(b.omega) > np.deg2rad(20):
+                return self.reject(f'{label}: ROTATING TOO FAST (>20 deg/s)')
+            if marker_id not in corners:
+                return self.reject(f'{label}: SHOW MARKER {marker_id}')
             pixels = np.asarray(corners[marker_id],float)
             size = np.min(np.linalg.norm(np.roll(pixels,-1,axis=0)-pixels,axis=1))
             candidates = pose_candidates(pixels,b.config['marker_side_m'],K,dist)
-            if size < 40 or not candidates or candidates[0].error_px > 2:
-                self.reset(); return None
+            if size < 30:
+                return self.reject(f'{label}: MOVE MARKER CLOSER (>=30px)')
+            if not candidates or candidates[0].error_px > 3:
+                return self.reject(f'{label}: MARKER CORNERS UNCLEAR')
             c = candidates[0]
             Rm = Rotation.from_rotvec(c.rvec).as_matrix()
-            if -Rm[2,2] < np.cos(np.deg2rad(20)):
-                self.reset(); return None
+            if -Rm[2,2] < np.cos(np.deg2rad(35)):
+                return self.reject(f'{label}: FACE MARKER TOWARDS CAMERA')
             if any(other.error_px-c.error_px < .25 and
                    Rotation.from_matrix(Rm.T@Rotation.from_rotvec(other.rvec).as_matrix()).magnitude()>np.deg2rad(10)
                    for other in candidates[1:]):
-                self.reset(); return None
+                return self.reject(f'{label}: POSE AMBIGUOUS; FACE CAMERA')
             spec = next(s for s in b.config['markers'] if s['id']==marker_id)
             R = Rm @ np.asarray(spec['rotation']).T
             poses[side] = (R,c.tvec-R@np.asarray(spec['offset_m']),c.error_px)
-            if side in self.anchor and np.max(np.linalg.norm(pixels-self.anchor[side],axis=1)) > max(2.5,size*.05):
-                self.reset(); return None
+            if side in self.anchor and np.max(np.linalg.norm(pixels-self.anchor[side],axis=1)) > max(8.,size*.15):
+                return self.reject(f'{label}: HOLD POSITION MORE STEADILY')
         if self.started is None:
             self.started = timestamp
             self.anchor = {s:np.asarray(corners[i]).copy() for s,i in (('left',11),('right',21))}
         self.last = timestamp
         self.count += 1
         self.progress = min(1.,timestamp-self.started)
+        self.reason = 'HOLD 11 + 21 STILL'
         return poses if self.progress >= 1. and self.count >= 10 else None
 
 
