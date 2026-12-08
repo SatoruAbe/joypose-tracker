@@ -87,6 +87,18 @@ RPYには±180度での表示折り返しと特異姿勢がある。連続姿勢
 
 ## 実機なし・録画での検証
 
+15秒の実写試験は、他のカメラ利用プログラムを終了して次を実行する。カメラの初期化後に5秒カウントし、元動画（MJPEG AVI）と各フレームのホスト読み取り時刻を保存する。録画終了後に全フレームを再解析し、軸付きMP4・観測CSV・集計JSONを生成する。
+
+```powershell
+.\.venv\Scripts\python.exe record_marker_trial.py --seconds 15 --countdown 5
+# 同じ素材の再解析（隣接する .timestamps.json が必要）
+.\.venv\Scripts\python.exe record_marker_trial.py --analyze recordings/marker-trial-日時.avi
+```
+
+評価の分母は画面外の時間も含む全フレーム。`detection_pct` はID検出率、`accepted_pct` は `TRACKED` の割合で、正解率ではない。隣接する採用フレーム間で20mmまたは20度を超える変化を確認候補として抽出するが、本物の動作も含まれるため誤検出とは断定しない。喪失・曖昧状態を挟む区間はこの隣接変化から除外する。絶対精度には別途真値が必要。
+
+軸付き動画は実測平均FPSを使う固定フレームレートの確認映像であり、個々の入力間隔の揺れはタイムスタンプJSONで確認する。元AVIのヘッダーは30fpsなので、元動画の再生時間と実際の録画時間がわずかに異なる場合がある。
+
 ```powershell
 # 動く合成マーカーの表示
 ./run_markers.ps1 -Demo
