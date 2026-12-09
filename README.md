@@ -158,3 +158,6 @@ IMUとCADの向きを較正するための録画には `python record_test.py --
 `python -m pytest -q` でHSV抽出と、既知姿勢からレンダリングした合成輪郭の位置推定を検証します。合成テストは初期値が真値に近い静止条件のみを対象とします。遮蔽、照明、動き、レンズ誤差、対称性による曖昧さ、実機精度は評価していません。
 
 詳細は [設計](docs/design.md) を参照してください。
+
+
+Joy-Con本体中央の表示（CAD取付補正・画像姿勢・自動IMU軸合わせ）は [仕様と操作](docs/joycon_marker_position.md) を参照。`./run_cube_imu.ps1` で起動し、B静止校正後にマーカーを見せる。

@@ -107,7 +107,7 @@ def translation_from_points(corners, body_points, R, K, dist, max_error_px=3.):
     return fit.x, error
 
 
-def cube_pose(detections, config, K, dist, prior=None):
+def cube_pose(detections, config, K, dist, prior=None, allow_single=False, max_single_angle=25):
     """Joint visible corners; gyro prior disambiguates single-plane solutions."""
     specs=[s for s in config['markers'] if s['id'] in detections]
     if not specs:return None
@@ -115,7 +115,7 @@ def cube_pose(detections, config, K, dist, prior=None):
     image=np.vstack([detections[s['id']] for s in specs]).astype(float)
     normals=np.array([np.array(s['rotation'])[:,2] for s in specs])
     multi=any(abs(a@b)<.5 for a in normals for b in normals)
-    if prior is None and not multi:return None
+    if prior is None and not multi and not allow_single:return None
     candidates=[]
     for s in specs:
         for c in pose_candidates(detections[s['id']],config['marker_side_m'],K,dist):
@@ -137,7 +137,7 @@ def cube_pose(detections, config, K, dist, prior=None):
         error=float(np.sqrt(np.mean(np.sum((projected-image)**2,axis=1))))
         if error>3:continue
         angle=0. if prior is None else float(np.degrees(Rotation.from_matrix(prior.T@R).magnitude()))
-        if not multi and angle>25:continue
+        if not multi and angle>max_single_angle:continue
         ranked.append((error+angle*.03,R,t,error,angle))
     if not ranked:return None
     ranked.sort(key=lambda r:r[0])

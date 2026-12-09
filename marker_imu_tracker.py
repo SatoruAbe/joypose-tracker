@@ -21,6 +21,7 @@ from scipy.spatial.transform import Rotation
 
 from tracker.camera import capture
 from tracker.markers import Calibration, square_points
+from tracker.marker_joycon import MarkerJoyConFusion, AutoAxes, restore_fusion
 from tracker.marker_imu import BodyFusion, PacketClock, calibrate_axes, GYRO_SCALE, StillReference
 
 ROOT = Path(__file__).resolve().parent
@@ -91,7 +92,8 @@ class Session:
         self.pose_file = (directory/'poses.csv').open('w', newline='', encoding='utf-8')
         self.poses = csv.writer(self.pose_file)
         self.poses.writerow(['time_s','side','state','position_valid','rotation_valid',
-                             'x_m','y_m','z_m','qx','qy','qz','qw','visual_age_s'])
+                             'x_m','y_m','z_m','qx','qy','qz','qw','visual_age_s',
+                             'joycon_x_m','joycon_y_m','joycon_z_m','joycon_position_valid','imu_role'])
         self.writer = None
         self.times = []
         self.imu_samples = {'left':0,'right':0}
@@ -123,7 +125,9 @@ class Session:
             xyz = ['']*3 if pose['position'] is None else pose['position'].tolist()
             quat = ['']*4 if pose['R'] is None else Rotation.from_matrix(pose['R']).as_quat().tolist()
             self.poses.writerow([now-self.started,side,pose['state'],int(pose['position_valid']),
-                                int(pose['rotation_valid']),*xyz,*quat,pose['visual_age_s']])
+                                int(pose['rotation_valid']),*xyz,*quat,pose['visual_age_s'],
+                                *(pose['joycon_position'].tolist() if pose.get('joycon_position') is not None else ['']*3),
+                                int(pose.get('joycon_position_valid',False)),pose.get('imu_role','legacy')])
 
     def close(self):
         if self.writer is not None:
@@ -154,7 +158,9 @@ class Engine(threading.Thread):
                 cfg.update(gyro_to_body=np.eye(3).tolist(),gyro_bias_raw=[0,0,0])
         if args.position_only:
             for cfg in self.config['sides'].values():cfg['visual_orientation']=False
-        self.bodies = {side:BodyFusion(cfg) for side,cfg in self.config['sides'].items()}
+        self.joycon_tracking = self.config.get('joycon_tracking',False) and not args.position_only
+        fusion = MarkerJoyConFusion if self.joycon_tracking else BodyFusion
+        self.bodies = {side:fusion(cfg) for side,cfg in self.config['sides'].items()}
         self.clocks = {side:PacketClock() for side in self.bodies}
         self.detector = Detector()
         self.commands = queue.Queue()
@@ -191,6 +197,14 @@ class Engine(threading.Thread):
             self.calibration_samples = {s:[] for s in self.bodies}
             self.message = 'HOLD BOTH STILL' if key=='b' else f'TURN BOTH +90 DEG AROUND {key.upper()}, THEN HOLD'
         elif key == 'c':
+            if self.joycon_tracking:
+                for body in self.bodies.values():
+                    body.R=None;body.position=None;body.visual_time=None
+                    body.last_optical=None;body.last_optical_time=None
+                    body.history.clear();body.velocity[:]=0
+                    if body.G is None:body.axes=AutoAxes()
+                self.message='Pose cleared; show clear markers'
+                return
             self.reference_pending = True
             self.reference_gate.reset()
             self.message = 'Hold 11 + 21 towards camera, still 1s'
@@ -225,6 +239,8 @@ class Engine(threading.Thread):
                     self.bodies[side].bias=bias
                     self.bodies[side].config['gyro_bias_raw']=bias.tolist()
                     self.bodies[side].discontinuity()
+                    if isinstance(self.bodies[side],MarkerJoyConFusion):
+                        self.bodies[side].axes=AutoAxes()
                 self.bias_calibrated = True
                 self.message='B READY. SPACE: record video + raw IMU (X/Y optional)'
             else:
@@ -320,7 +336,9 @@ class Engine(threading.Thread):
                     K,dist=cal.for_frame((last_frame.shape[1],last_frame.shape[0]))
                     corners=self.detector.detect(last_frame)
                     observation_time = frame_time-self.config['camera_delay_s']
-                    if any(b.R is None for b in self.bodies.values()):
+                    if self.joycon_tracking:
+                        self.reference_pending = False
+                    elif any(b.R is None for b in self.bodies.values()):
                         self.reference_pending = True
                     axes_ready = all(b.G is not None for b in self.bodies.values())
                     if self.reference_pending and not self.calibration_mode and not axes_ready:
@@ -381,9 +399,16 @@ def draw(item):
     for side,pose in item['poses'].items():
         if pose['R'] is None or pose['position'] is None:continue
         R,p=pose['R'],pose['position']
-        color=(60,230,60) if pose['state']=='TRACKED' else (0,180,255) if pose['position_valid'] else (60,60,255)
+        color=((255,220,60) if pose.get('imu_role')=='AXES_LEARNING' else (60,230,60)) if pose['position_valid'] and pose['visual_age_s']<.1 else (0,180,255) if pose['position_valid'] else (60,60,255)
         rv=Rotation.from_matrix(R).as_rotvec()
         origin=cv2.projectPoints(np.zeros((1,3)),rv,p,item['K'],item['dist'])[0].reshape(2)
+        if pose.get('joycon_position') is not None and pose['joycon_position'][2]>.01:
+            jp=pose['joycon_position']
+            centre=cv2.projectPoints(np.zeros((1,3)),rv,jp,item['K'],item['dist'])[0].reshape(2)
+            cv2.line(image,tuple(np.rint(origin).astype(int)),tuple(np.rint(centre).astype(int)),color,2)
+            cv2.circle(image,tuple(np.rint(centre).astype(int)),7,color,2)
+            cv2.drawFrameAxes(image,item['K'],item['dist'],rv,jp,.025,2)
+            cv2.putText(image,side+' Joy-Con',tuple(np.rint(centre).astype(int)+[8,-8]),0,.55,color,2)
         if p[2]>.01:
             cv2.drawFrameAxes(image,item['K'],item['dist'],rv,p,.03,2)
             for spec in item['config']['sides'][side]['markers']:
@@ -397,20 +422,23 @@ def draw(item):
             cv2.putText(image,f'{side} {pose["state"]}',tuple(np.rint(origin).astype(int)),0,.5,color,1)
     panel=np.zeros((max(720,h),w+520,3),np.uint8);panel[:h,:w]=image
     visual_rotation=any(s.get('visual_orientation',True) for s in item['config']['sides'].values())
-    lines=['IMU + marker POSE (no CAD)' if visual_rotation else 'IMU orientation / marker position ONLY','Origin: cube centre; camera XYZ (m)',
+    lines=['Marker pose + IMU (see mode below)' if visual_rotation else 'IMU orientation / marker position ONLY','Joy-Con centre: CAD mount offset (nominal)',
            'B: still 3s, then SPACE to record', 'Optional X: TOP towards camera +90deg',
-           'Return FRONT; Y: RIGHT edge away +90deg', 'Hold 11 + 21 still 1s; C: rearm',
+           'Return FRONT; Y: RIGHT edge away +90deg', 'Show markers; rotate slowly for auto axes' if item['config'].get('joycon_tracking') else 'Hold 11 + 21 still 1s; C: rearm',
            'SPACE: countdown 3s, record | Q: quit','']
     for side,pose in item['poses'].items():
         lines += [f'{side}: {pose["state"]}',f'IMU: {"LIVE" if pose["imu_live"] else "NO DATA"}']
-        if pose['position'] is not None:lines += ['XYZ mm: '+np.array2string(pose['position']*1000,precision=1)]
+        if pose.get('joycon_position') is not None:
+            lines += ['Joy-Con mm: '+np.array2string(pose['joycon_position']*1000,precision=1),
+                      'IMU mode: '+pose.get('imu_role','legacy')]
+        elif pose['position'] is not None:lines += ['Cube mm: '+np.array2string(pose['position']*1000,precision=1)]
         if pose['R'] is not None:
             q=Rotation.from_matrix(pose['R']).as_quat();lines+=['q xyzw: '+' '.join(f'{v:+.3f}' for v in q)]
         if pose['error_px'] is not None:lines += [f'Reprojection {pose["error_px"]:.2f}px | age {pose["visual_age_s"]:.2f}s']
         lines += ['']
     lines += ['CALIB SIZE ASSUMED 1280x720' if item.get('calib_assumed') else 'Calibration loaded']
     if not item.get('axes_ready',all(s.get('gyro_to_body') is not None for s in item['config']['sides'].values())):
-        lines += ['RAW RECORDING AVAILABLE AFTER B', 'POSE UNCALIBRATED (X/Y not completed)']
+        lines += (['VISION POSITION; IMU AXES LEARNING', 'Rotate slowly in two directions; no X/Y'] if item['config'].get('joycon_tracking') else ['RAW RECORDING AVAILABLE AFTER B', 'POSE UNCALIBRATED (X/Y not completed)'])
     lines += textwrap.wrap(item['message'],width=52)
     for i,line in enumerate(lines):cv2.putText(panel,line,(w+10,25+i*27),0,.48,(230,230,230),1,cv2.LINE_AA)
     return panel
@@ -418,7 +446,7 @@ def draw(item):
 
 def replay(directory, redetect=False):
     meta=json.loads((directory/'session.json').read_text())
-    bodies={s:BodyFusion.restore(d) for s,d in meta['initial'].items()}
+    bodies={s:restore_fusion(d) for s,d in meta['initial'].items()}
     K,dist=np.array(meta['K']),np.array(meta['dist']);detector=Detector()
     times=json.loads((directory/'frames.json').read_text())
     fps=(len(times)-1)/(times[-1]-times[0]) if len(times)>1 else 30
@@ -431,7 +459,7 @@ def replay(directory, redetect=False):
                 if e['type']=='imu':bodies[e['side']].imu(e['time'],e['received'],e['gyro'],e['accel'])
                 elif e['type']=='reset':bodies[e['side']].discontinuity()
                 elif e['type']=='reference':
-                    bodies={s:BodyFusion.restore(d) for s,d in e['states'].items()}
+                    bodies={s:restore_fusion(d) for s,d in e['states'].items()}
                 elif e['type']=='frame':
                     ok,frame=cap.read()
                     if not ok:raise RuntimeError('Replay video/event frame mismatch')

@@ -149,7 +149,13 @@
           ]
         }
       ],
-      "visual_orientation": true
+      "visual_orientation": true,
+      "joycon_offset_m": [
+        0.037374835267060334,
+        0.08250000000999629,
+        -0.0008500004726810548
+      ],
+      "joycon_offset_source": "CAD rail cavity / tongue centre alignment; nominal, not measured assembly"
     },
     "right": {
       "marker_side_m": 0.025,
@@ -291,8 +297,15 @@
           ]
         }
       ],
-      "visual_orientation": true
+      "visual_orientation": true,
+      "joycon_offset_m": [
+        -0.03737483526706035,
+        0.08250000001000125,
+        -0.0008500004726810584
+      ],
+      "joycon_offset_source": "CAD rail cavity / tongue centre alignment; nominal, not measured assembly"
     }
   },
-  "layout_revision": "assembled-photos-2026-12-09"
+  "layout_revision": "assembled-photos-2026-12-09",
+  "joycon_tracking": true
 }
