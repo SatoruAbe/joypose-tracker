@@ -5,6 +5,7 @@ No CAD matching. --position-only disables visual rotation corrections.
 See docs/cube_marker_imu.md before mounting.
 """
 import argparse
+import os
 import copy
 import csv
 from datetime import datetime
@@ -32,7 +33,10 @@ from tracker.marker_joycon import MarkerJoyConFusion, AutoAxes, restore_fusion
 from tracker.marker_imu import BodyFusion, PacketClock, calibrate_axes, GYRO_SCALE, StillReference
 
 FROZEN = getattr(sys, "frozen", False)
-ROOT = Path(sys.executable if FROZEN else __file__).resolve().parent
+from tracker.user_data import initialize_user_data
+ROOT = Path(__file__).resolve().parent
+if FROZEN:
+    ROOT = initialize_user_data(Path(sys.executable).resolve().parent, os.environ["LOCALAPPDATA"])
 
 
 def encode(value):
