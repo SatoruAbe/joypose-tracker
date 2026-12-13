@@ -1,5 +1,7 @@
 # JoyConTracker（Windows 11 x64）
 
+JoyPose Trackerは、作者が仕様を決め、実機で動作を確認しながら、OpenAIのCodexを使ってコード・テスト・ドキュメントを作成したプロジェクトです。
+
 1. ZIPをすべて、書き込み可能なフォルダーに展開します。Pythonのインストールは不要です。EXEと同じ階層にあるフォルダーも一緒に置いてください。
 2. SteamVRとiVRyを設定し、SteamVRを一度起動して終了します。配布フォルダー内の Register-Driver.cmd を実行し、SteamVRを再起動します。開発版のjoycon6dofドライバーを登録済みのPCでは二重登録を避け、既存のドライバーを使用してください。
 3. 左右のJoy-ConをBluetoothで接続し、カメラを接続します。iPhoneでiVRyを開き、JoyConTracker.exe を起動します。Bで静止校正、VでiVRyとの位置合わせ、Spaceで録画、Qで終了します。

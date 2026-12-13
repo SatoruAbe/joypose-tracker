@@ -1,10 +1,13 @@
 # JoyPose Tracker
 
+JoyPose Trackerは、作者が仕様を決め、実機で動作を確認しながら、OpenAIのCodexを使ってコード・テスト・ドキュメントを作成したプロジェクトです。
+
 Webカメラで治具上のARマーカーを追跡し、Joy-Conのジャイロと組み合わせて、左右の手の位置と向きをSteamVRへ送るWindowsアプリです。HMDにはiPhoneのiVRyを使用します。
 
 - [Windows版のダウンロード](https://github.com/SatoruAbe/joypose-tracker/releases/latest)
 - [初期設定と機器の選択](packaging/README-JA.md)
 - [iVRyとの位置合わせ・操作](docs/steamvr_ivry.md)
+- [印刷用STLと倍率・寸法](models/PRINT-JA.md)
 - [治具とマーカーの取り付け](docs/cube_marker_imu.md)
 
 Windows版はZIP全体を展開して使用します。カメラを選んで内部校正値を登録し、Bluetooth接続した左右のJoy-Conを選んでください。マーカーの配置は実際の治具に合わせて編集・学習できます。
