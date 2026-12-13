@@ -368,7 +368,7 @@ class BodyFusion:
         age = None if self.visual_time is None else max(0., now-self.visual_time)
         imu_live = self.last_received is not None and 0 <= now-self.last_received < .15
         R = None if self.R is None else self.R.copy()
-        if R is not None and imu_live:
+        if R is not None and imu_live and self.last_imu is not None:
             R = R @ Rotation.from_rotvec(self.omega*np.clip(now-self.last_imu,0,.03)).as_matrix()
         position = None if self.position is None else self.position + self.velocity*min(age,.15)
         state = (self.reason if R is None else 'IMU_STALE' if not imu_live else

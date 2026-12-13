@@ -84,7 +84,7 @@ def test_causal_clock_preserves_burst_samples_and_wrap():
 
 
 def test_initial_orientation_cannot_be_bootstrapped_from_image():
-    b=BodyFusion(CONFIG['sides']['left'])
+    b=BodyFusion(dict(CONFIG['sides']['left'],gyro_to_body=None))
     assert not b.observe({11:np.array([[1,1],[40,1],[40,40],[1,40]])},0,K,np.zeros(5))
     assert b.R is None
     with pytest.raises(ValueError):b.reference()
@@ -254,6 +254,10 @@ def test_b_only_calibration_unlocks_raw_recording_without_axes(tmp_path):
     args=Namespace(demo=False,position_only=False,
                    config=Path(__file__).resolve().parents[1]/'configs/cube_imu.json',
                    calibration=tmp_path/'calibration.json')
+    config=json.loads(args.config.read_text())
+    for side in config['sides'].values():side['gyro_to_body']=None
+    args.config=tmp_path/'uncalibrated.json'
+    args.config.write_text(json.dumps(config))
     engine=Engine(args)
     for b in engine.bodies.values():b.imu(0,0,[0,0,0],[0,0,4096])
     engine.command(' ',0)

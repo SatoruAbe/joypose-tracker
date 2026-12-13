@@ -12,7 +12,7 @@ K=np.array([[1400.,0,640],[0,1400.,360],[0,0,1]])
 
 
 def scene(side='left'):
-    b=MarkerJoyConFusion(CONFIG['sides'][side])
+    b=MarkerJoyConFusion(dict(CONFIG['sides'][side], gyro_to_body=None))
     spec=next(s for s in b.config['markers'] if s['face']=='bottom')
     Rm=Rotation.from_euler('x',180,degrees=True).as_matrix()
     R=Rm@np.array(spec['rotation']).T
@@ -76,3 +76,25 @@ def test_cad_offsets_match_saved_derivation_and_mirror():
         assert np.allclose(CONFIG['sides'][side]['joycon_offset_m'],mount['sides'][side]['joycon_offset_m'])
     l=np.array(CONFIG['sides']['left']['joycon_offset_m']);r=np.array(CONFIG['sides']['right']['joycon_offset_m'])
     assert np.allclose(l*[-1,1,1],r)
+
+def test_calibrated_gyro_prediction_resists_single_face_jitter():
+    b, corners, initial, _ = scene()
+    b.G = np.eye(3)
+    b.imu(0, 0, [0,0,0], [0,0,0])
+    assert b.observe(corners, 0, K, np.zeros(5))
+    for i in range(1,7):
+        t = i * .005
+        b.imu(t, t, [0,1/GYRO_SCALE,0], [0,0,0])
+    predicted = b.R.copy()
+    noisy = predicted @ Rotation.from_euler('x', 12, degrees=True).as_matrix()
+    corrected = b.corrected_orientation(noisy, t, False)
+    error = Rotation.from_matrix(predicted.T @ corrected).magnitude()
+    assert 0 < np.rad2deg(error) < 1
+    assert np.isclose(Rotation.from_matrix(initial.T @ predicted).magnitude(), .03)
+
+def test_shipped_mount_has_proper_imu_rotations_for_both_hands():
+    for side in ('left', 'right'):
+        body = MarkerJoyConFusion(CONFIG['sides'][side])
+        assert np.allclose(body.G.T @ body.G, np.eye(3))
+        assert np.isclose(np.linalg.det(body.G), 1)
+    assert not np.allclose(CONFIG['sides']['left']['gyro_to_body'], CONFIG['sides']['right']['gyro_to_body'])

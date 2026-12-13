@@ -1,6 +1,7 @@
 """Joy-Con Bluetooth HID. Host arrival clock shared with video."""
 import csv
 import json
+import math
 import struct
 import threading
 import time
@@ -16,6 +17,28 @@ def decode(packet, side, arrival):
              *struct.unpack_from('<6h', bytes(packet), 13+12*i)) for i in range(3)]
 
 
+def touch_input(packet, side):
+    """Translate a Nintendo 0x30 full report into Touch buttons and stick axes."""
+    left = side == 'left'
+    buttons = packet[5 if left else 3]
+    shared = packet[4]
+    # X/Y on left = left/up arrows. A/B on right = A/B.
+    bits = [buttons & (8 if left else 8), buttons & (2 if left else 4),
+            shared & (8 if left else 4), buttons & 128, buttons & 64,
+            shared & (1 if left else 2)]
+    mask = sum(bool(value) << i for i, value in enumerate(bits))
+    a, b, c = packet[6:9] if left else packet[9:12]
+    x = ((a | ((b & 15) << 8)) - 2048) / 1600
+    y = (((b >> 4) | (c << 4)) - 2048) / 1600
+    # Suppress measured neutral offsets and keep the response continuous at the edge.
+    radius = math.hypot(x, y)
+    deadzone = .20
+    if radius <= deadzone:
+        return mask, 0., 0.
+    scale = (min(radius, 1.) - deadzone) / ((1. - deadzone) * radius)
+    return mask, x * scale, y * scale
+
+
 def command(dev, seq, code, value):
     data=bytes([1,seq%16]+[0,1,64,64]*2+[code,value]).ljust(49,b'\0')
     if dev.write(data)<0:
@@ -23,12 +46,14 @@ def command(dev, seq, code, value):
 
 
 class Recorder:
-    def __init__(self):
+    def __init__(self, selected=None):
+        self.selected = None if selected is None else dict(selected)
         self.stop=threading.Event()
         self.lock=threading.Lock()
         self.reset_time=None
         self.reset_done_time=None
         self.samples={s:deque(maxlen=12000) for s in JOYCON_PRODUCTS.values()}
+        self.controls={}
         self.workers=[]
         for pid,side in JOYCON_PRODUCTS.items():
             worker=threading.Thread(target=self.read,args=(pid,side),daemon=True)
@@ -36,13 +61,19 @@ class Recorder:
             self.workers.append(worker)
 
     def read(self,pid,side):
+        from .devices import joycon_list
+        key = self.selected.get(side) if self.selected is not None else None
+        if self.selected is not None and key is None:
+            return
         while not self.stop.is_set():
             dev=None
             try:
-                devices=hid.enumerate(NINTENDO_VID,pid)
-                if devices:
+                devices=joycon_list(pid)
+                if key is None and len(devices) == 1:
+                    key = next(iter(devices))
+                if key in devices:
                     dev=hid.device()
-                    dev.open_path(devices[0]['path'])
+                    dev.open_path(devices[key]['path'])
                     command(dev,0,0x40,1)
                     self.stop.wait(.08)
                     command(dev,1,3,0x30)
@@ -51,6 +82,9 @@ class Recorder:
                         packet=dev.read(64,50)
                         now=time.monotonic()
                         rows=decode(packet,side,now)
+                        if len(packet) >= 49 and packet[0] == 0x30:
+                            with self.lock:
+                                self.controls[side] = now, touch_input(packet,side)
                         if rows:
                             with self.lock:
                                 self.samples[side].extend(rows)
@@ -64,6 +98,10 @@ class Recorder:
                     except OSError:
                         pass
             self.stop.wait(1)
+
+    def current_controls(self, now):
+        with self.lock:
+            return {s:v for s,(t,v) in self.controls.items() if now-t < .25}
 
     def status(self):
         now=time.monotonic()

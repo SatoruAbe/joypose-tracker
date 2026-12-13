@@ -66,3 +66,11 @@ def test_orientation_prefers_stationary_preroll_for_gyro_bias(tmp_path):
     from scipy.spatial.transform import Rotation
     angle = Rotation.from_matrix(rotations[-1]).magnitude()
     assert np.rad2deg(angle) > 3
+
+def test_system_buttons_minus_and_plus_only():
+    from tracker.imu import touch_input
+    for side, expected in [('left', 1), ('right', 2)]:
+        packet = bytearray(49)
+        for shared in (0, 1, 2, 16):
+            packet[4] = shared
+            assert bool(touch_input(packet, side)[0] & 32) == (shared == expected)

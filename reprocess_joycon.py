@@ -33,7 +33,7 @@ def run(directory):
                     ok,frame=video.read()
                     if not ok:raise RuntimeError('Video ended before recorded events')
                     corners=detector.detect(frame)
-                    for body in bodies.values():body.observe(corners,e['time']-config['camera_delay_s'],K,dist)
+                    for body in bodies.values():body.observe(Detector.pose_candidates(corners),e['time']-config['camera_delay_s'],K,dist)
                     now=e.get('processed_at',e['time']);poses={s:b.output(now) for s,b in bodies.items()}
                     for side,pose in poses.items():
                         counts[side][pose['state']]+=1

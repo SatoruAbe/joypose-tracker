@@ -8,9 +8,7 @@ def load_calibration(path):
 
 
 def calibrate(images, pattern=(9, 6), square_m=0.025):
-    object_grid = np.zeros((pattern[0] * pattern[1], 3), np.float32)
-    object_grid[:, :2] = np.mgrid[0:pattern[0], 0:pattern[1]].T.reshape(-1, 2) * square_m
-    objects, corners, size = [], [], None
+    corners, size = [], None
     for image in images:
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         size = gray.shape[::-1]
@@ -18,11 +16,19 @@ def calibrate(images, pattern=(9, 6), square_m=0.025):
         if found:
             points = cv2.cornerSubPix(gray, points, (11, 11), (-1, -1),
                                       (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001))
-            objects.append(object_grid.copy())
             corners.append(points)
-    if len(objects) < 5:
-        raise ValueError('At least five visible chessboards are required')
+    return fit_chessboard(corners, size, pattern, square_m)
+
+
+def fit_chessboard(corners, size, pattern, square_m):
+    if len(corners) < 5:
+        raise ValueError('At least five visible chessboards are required / 異なる構図を5枚以上撮影してください')
+    grid = np.zeros((pattern[0]*pattern[1],3),np.float32)
+    grid[:,:2] = np.mgrid[:pattern[0],:pattern[1]].T.reshape(-1,2)*square_m
+    objects = [grid] * len(corners)
     rms, K, dist, _, _ = cv2.calibrateCamera(objects, corners, size, None, None)
+    if not np.isfinite(rms) or not np.isfinite(K).all() or not np.isfinite(dist).all():
+        raise ValueError("Calibration failed: invalid solution")
     return rms, K, dist
 
 

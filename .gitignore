@@ -10,3 +10,9 @@ models/switch.glb
 hand_landmarker.task
 d-search.txt
 d-candidates.txt
+steamvr/build/
+
+build/
+release/
+build-exe.log
+settings/

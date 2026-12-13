@@ -107,6 +107,24 @@ class MarkerJoyConFusion(BodyFusion):
         self.axes.imu(timestamp,self.raw_omega)
         super().imu(timestamp,received,gyro_raw,accel_raw)
 
+    def corrected_orientation(self, measured, timestamp, multi):
+        if self.R is None or self.visual_time is None:
+            return measured
+        dt = timestamp - self.visual_time
+        live = (self.G is not None and self.last_imu is not None
+                and abs(timestamp - self.last_imu) < .1)
+        predicted = self.rotation_at(timestamp) if live else None
+        if predicted is None:
+            if dt <= 0 or dt > .15:
+                return measured
+            predicted = self.R
+            tau = .045  # Shorter visual-only smoothing while learning axes.
+        else:
+            tau = .30 if multi else .65
+        residual = Rotation.from_matrix(predicted.T @ measured).as_rotvec()
+        gain = -np.expm1(-min(max(dt, 0.), .1) / tau)
+        return predicted @ Rotation.from_rotvec(gain * residual).as_matrix()
+
     def observe(self, corners, timestamp, K, dist):
         prior=None
         if self.last_optical_time is not None and 0<=timestamp-self.last_optical_time<.3:
@@ -116,7 +134,7 @@ class MarkerJoyConFusion(BodyFusion):
         if result is None:
             self.reason='WAIT_CLEAR_MARKER'
             return False
-        measured_R,measured,error,_,_=result
+        measured_R,measured,error,multi,_=result
         if self.G is None:
             aligned=self.axes.observe(timestamp,measured_R)
             if aligned is not None:
@@ -137,7 +155,7 @@ class MarkerJoyConFusion(BodyFusion):
             velocity=np.clip(self.velocity+.06*innovation/dt,-2,2)
         else:
             position=measured;velocity=self.velocity.copy()
-        self.image_reference(measured_R,position,error,timestamp)
+        self.image_reference(self.corrected_orientation(measured_R, timestamp, multi), position, error, timestamp)
         self.velocity=velocity
         return True
 
