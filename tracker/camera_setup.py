@@ -8,6 +8,8 @@ import cv2
 import numpy as np
 
 from .camera import capture, fit_chessboard
+from .camera_guide import GUIDES, draw_guide
+from .diagnostics import event, failure
 from .markers import Calibration
 from .devices import cameras, by_key, read_settings
 
@@ -67,6 +69,8 @@ def setup(root):
     size = None
     samples = []
     pattern = (9, 6)
+    guidance = tk.StringVar()
+    ttk.Label(frame,textvariable=guidance,wraplength=640).grid(row=6,columnspan=4,pady=5)
     view = ttk.Label(frame)
     view.grid(row=1, column=0, columnspan=4)
     ttk.Label(frame,text="接続カメラ").grid(row=0,column=0)
@@ -77,6 +81,7 @@ def setup(root):
         old = choice.get()
         options.clear()
         options.update((d.label(),d) for d in cameras())
+        event("camera_list", count=len(options))
         picker.configure(values=list(options))
         saved = read_settings(root/"settings/camera.json").get("id")
         choice.set(old if old in options else next((label for label,d in options.items() if d.key==saved),next(iter(options),"")))
@@ -92,6 +97,7 @@ def setup(root):
         view.configure(image="")
         view.image = None
         samples.clear()
+        guidance.set("")
 
     def open_camera():
         nonlocal camera, active
@@ -102,8 +108,10 @@ def setup(root):
             device = by_key(cameras(),options[choice.get()].key)
             camera = capture(device.index)
             active = device
+            event("camera_preview", index=device.index)
             message.set(f"{device.name}：映像を確認してください。")
         except Exception as exc:
+            failure("camera_open",exc)
             message.set(str(exc))
 
     def preview():
@@ -116,7 +124,13 @@ def setup(root):
             else:
                 size = (image.shape[1], image.shape[0])
                 latest = image
-                rgb = cv2.cvtColor(cv2.resize(image,(640,round(640*size[1]/size[0]))),cv2.COLOR_BGR2RGB)
+                preview_image = cv2.resize(image,(640,round(640*size[1]/size[0])),interpolation=cv2.INTER_AREA)
+                step = len(samples)
+                hint = draw_guide(preview_image,step)
+                title = (f"{step+1}/{len(GUIDES)}  {GUIDES[step][0]}" if step < len(GUIDES)
+                         else f"{step}枚取得")
+                guidance.set(f"{title}　｜　{hint}")
+                rgb = cv2.cvtColor(preview_image,cv2.COLOR_BGR2RGB)
                 photo = ImageTk.PhotoImage(Image.fromarray(rgb))
                 view.configure(image=photo)
                 view.image = photo
@@ -139,6 +153,7 @@ def setup(root):
             atomic_write(root/"settings/camera.json", lambda f:f.write(json.dumps({"id":active.key,"name":active.name}).encode()))
             message.set(f"カメラ {active.name} を選択しました。追跡・配置学習の次回起動時に使用します。")
         except Exception as exc:
+            failure("camera_select",exc)
             message.set(str(exc))
 
     def import_calibration():
@@ -155,6 +170,7 @@ def setup(root):
                 atomic_write(device_profile(root,active),lambda f:np.savez(f,K=K,dist=dist,image_size=size))
                 select()
         except Exception as exc:
+            failure("camera_import",exc)
             message.set(str(exc))
     ttk.Button(frame,text="校正NPZを読み込む",command=import_calibration).grid(row=5,column=2)
     def sample():
@@ -177,12 +193,14 @@ def setup(root):
             return
         try:
             rms,K,dist = fit_chessboard(samples,size,pattern,.020)
+            event("calibration_fit", samples=len(samples), size=size, rms_px=float(rms))
             if not messagebox.askyesno("校正結果", f"カメラ {active.name}　{size[0]}×{size[1]}　{len(samples)}枚\n再投影 RMS：{rms:.3f} px\nこの結果を保存して使用しますか？"):
                 return
             path = device_profile(root,active)
             atomic_write(path,lambda f:np.savez(f,K=K,dist=dist,image_size=size,rms_px=rms))
             select()
         except Exception as exc:
+            failure("camera_solve",exc)
             message.set(str(exc))
 
     ttk.Button(frame,text="プレビューを開く",command=open_camera).grid(row=0,column=2)

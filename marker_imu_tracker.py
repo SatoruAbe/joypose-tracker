@@ -20,6 +20,7 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from tracker.diagnostics import event
 from tracker.camera import capture
 from tracker.camera_setup import selected_camera, calibration_path, atomic_write
 from tracker.devices import joycon_profile, read_settings
@@ -116,6 +117,7 @@ class Camera(threading.Thread):
                                      width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
                                      height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
                 print(f'CAMERA {self.settings}', flush=True)
+            event("camera_open", **(self.settings or {"backend":"msmf"}))
             index = 0
             while not self.stop.is_set():
                 ok, frame = cap.read()
@@ -356,6 +358,7 @@ class Engine(threading.Thread):
             headset = HeadsetTracker(layout) if layout is not None and not (self.args.demo or self.args.vga) else None
             headset_pose = None
             began=time.monotonic()
+            last_diagnostic = -float("inf")
             last_index=-1;last_frame=None;corners={};last_draw=0;last_demo_frame=0
             if self.args.demo:
                 demo_reference=began
@@ -487,6 +490,14 @@ class Engine(threading.Thread):
                         packet, sent = publisher.publish(item)
                         if self.session:
                             self.session.steamvr_output(now, packet, sent)
+                    if now-last_diagnostic >= 5:
+                        event("tracking", size=list(last_frame.shape[:2][::-1]), marker_ids=sorted(int(i) for i in corners),
+                              headset_visible=item["headset_pose"] is not None, alignment=item.get("alignment"),
+                              udp_sent=bool(sent) if publisher else None, recording=self.session is not None,
+                              hands={s:dict(state=p["state"], imu_live=bool(p["imu_live"]),
+                                            rotation_valid=bool(p["rotation_valid"]), position_valid=bool(p["position_valid"]))
+                                     for s,p in item["poses"].items()})
+                        last_diagnostic=now
                     try:self.latest.get_nowait()
                     except queue.Empty:pass
                     self.latest.put_nowait(item);last_draw=now
@@ -641,6 +652,8 @@ def main():
     p.add_argument('--redetect',action='store_true')
     p.add_argument('--position-only',action='store_true',help='Disable visual orientation correction (comparison)')
     args=p.parse_args(['--steamvr','--gain','255'] if FROZEN and len(sys.argv)==1 else None)
+    event("mode", steamvr=args.steamvr, camera_setup=args.camera_setup, marker_layout=args.marker_layout,
+          joycon_setup=args.joycon_setup, demo=args.demo, opencv=cv2.__version__)
     if args.camera_setup:
         from tracker.camera_setup import setup
         return setup(ROOT)
@@ -707,4 +720,5 @@ def main():
 
 
 if __name__=='__main__':
-    main()
+    from tracker.diagnostics import run
+    run(main)

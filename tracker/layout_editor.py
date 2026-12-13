@@ -12,6 +12,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from calibrate_headset_markers import relative_pose, summarize
+from tracker.diagnostics import failure
 from tracker.camera import capture
 from tracker.camera_setup import selected_camera, calibration_path
 from tracker.markers import Calibration, MarkerTracker
@@ -145,6 +146,7 @@ def edit(root):
                 display(*result)
                 status.set("学習結果を表示しました。「保存」で設定に反映します。")
         except Exception as exc:
+            failure("layout_editor",exc)
             messagebox.showerror("学習できません", str(exc))
     def save():
         try:
@@ -152,6 +154,7 @@ def edit(root):
             layout().save(int(target.get()), values[:3], Rotation.from_euler("xyz", values[3:], degrees=True).as_matrix())
             status.set("保存しました。次回の追跡起動時に反映します。")
         except Exception as exc:
+            failure("layout_editor",exc)
             messagebox.showerror("保存できません", str(exc))
     ttk.Label(frame,textvariable=status).grid(row=7,column=0,columnspan=3,pady=12)
     ttk.Button(frame,text="カメラで学習",command=measure).grid(row=8,column=0)

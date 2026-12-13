@@ -7,6 +7,7 @@ import threading
 import time
 from collections import deque
 import hid
+from .diagnostics import event, failure
 from .joycon import NINTENDO_VID, JOYCON_PRODUCTS
 
 
@@ -65,12 +66,18 @@ class Recorder:
         key = self.selected.get(side) if self.selected is not None else None
         if self.selected is not None and key is None:
             return
+        last_status = None
+        last_error = -float("inf")
         while not self.stop.is_set():
             dev=None
             try:
                 devices=joycon_list(pid)
                 if key is None and len(devices) == 1:
                     key = next(iter(devices))
+                status = (len(devices), key in devices)
+                if status != last_status:
+                    event("hid_scan", side=side, candidates=status[0], selected_present=status[1])
+                    last_status=status
                 if key in devices:
                     dev=hid.device()
                     dev.open_path(devices[key]['path'])
@@ -89,8 +96,10 @@ class Recorder:
                             with self.lock:
                                 self.samples[side].extend(rows)
                             last=now
-            except OSError:
-                pass
+            except OSError as exc:
+                if time.monotonic()-last_error >= 30:
+                    failure("hid_read",exc,side=side)
+                    last_error=time.monotonic()
             finally:
                 if dev:
                     try:
