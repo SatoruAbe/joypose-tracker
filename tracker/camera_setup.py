@@ -115,34 +115,50 @@ def setup(root):
         samples.clear()
         outlines.clear()
         guidance.set("")
+        for key in entries:
+            entries[key].set("")
+            readings[key].set("")
+        edited.clear()
+        selected.clear()
 
     panel = ttk.LabelFrame(frame, text="カメラ画質（空欄は指定なし、数値は機種依存）")
     panel.grid(row=7, columnspan=4, sticky="ew")
     entries = {}
     readings = {}
+    edited = set()
+    selected = {}
     for col,(key,(label,prop)) in enumerate(CONTROLS.items()):
         entries[key] = tk.StringVar()
+        entries[key].trace_add("write", lambda *_, key=key: edited.add(key))
         readings[key] = tk.StringVar()
         ttk.Label(panel,text=label).grid(row=0,column=col)
         ttk.Entry(panel,textvariable=entries[key],width=12).grid(row=1,column=col)
         ttk.Label(panel,textvariable=readings[key]).grid(row=2,column=col)
 
-    def read_values():
+    def read_values(skip=()):
         for key,(_,prop) in CONTROLS.items():
-            readings[key].set(f"読取値 {camera.get(prop):g}")
+            actual = camera.get(prop)
+            display = f"{actual:g}" if np.isfinite(actual) else ""
+            readings[key].set(f"読取値 {display or '不明'}")
+            if key not in skip:
+                entries[key].set(display)
+                edited.discard(key)
 
     def adjust(save=False):
         if not ready():
             return
         try:
-            values = {k:float(v.get()) for k,v in entries.items() if v.get().strip()}
+            values = {k:float(entries[k].get()) for k in edited if entries[k].get().strip()}
+            for k in edited - values.keys():
+                selected.pop(k,None)
             accepted, rejected = apply_controls(camera,values)
-            read_values()
+            selected.update(accepted)
+            read_values({key for key,(label,_) in CONTROLS.items() if label in rejected})
             if rejected:
                 message.set("設定を拒否した項目：" + "、".join(rejected) + "。値を変更するか空欄にしてください。")
                 return
             if save:
-                atomic_write(profile_path(root,active),lambda f:f.write(json.dumps(accepted).encode()))
+                atomic_write(profile_path(root,active),lambda f:f.write(json.dumps(selected).encode()))
             message.set("このカメラに保存しました。" if save else "映像と読取値を確認してください。")
         except (ValueError,OSError,cv2.error) as exc:
             message.set(str(exc))
@@ -161,9 +177,8 @@ def setup(root):
             saved = load_controls(root,device)
             if not camera.read()[0]:
                 raise ValueError("カメラ画像を取得できません")
-            _, rejected = apply_controls(camera,saved)
-            for key, entry in entries.items():
-                entry.set(str(saved.get(key,"")))
+            accepted, rejected = apply_controls(camera,saved)
+            selected.update(accepted)
             read_values()
             active = device
             event("camera_preview", index=device.index)
