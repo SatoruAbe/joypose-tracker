@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from .camera import capture, fit_chessboard
+from .charuco_plate import CharucoPlate
 from .camera_guide import GUIDES, draw_guide
 from .diagnostics import event, failure
 from .markers import Calibration
@@ -69,6 +70,20 @@ def setup(root):
     size = None
     samples = []
     pattern = (9, 6)
+    labels = {"chessboard": "チェスボード（10×7マス、20 mm）", "charuco": "ChArUco（120×150 mm、ID 26–49）"}
+    saved_board = read_settings(root/"settings/camera.json").get("board", "chessboard")
+    board_choice = tk.StringVar(value=labels.get(saved_board, labels["chessboard"]))
+    plate = CharucoPlate()
+    outlines = []
+
+    def is_charuco():
+        return board_choice.get() == labels["charuco"]
+
+    def change_board(*_):
+        samples.clear()
+        outlines.clear()
+        message.set("選択したボードで撮影を開始してください。")
+
     guidance = tk.StringVar()
     ttk.Label(frame,textvariable=guidance,wraplength=640).grid(row=6,columnspan=4,pady=5)
     view = ttk.Label(frame)
@@ -97,6 +112,7 @@ def setup(root):
         view.configure(image="")
         view.image = None
         samples.clear()
+        outlines.clear()
         guidance.set("")
 
     def open_camera():
@@ -126,7 +142,7 @@ def setup(root):
                 latest = image
                 preview_image = cv2.resize(image,(640,round(640*size[1]/size[0])),interpolation=cv2.INTER_AREA)
                 step = len(samples)
-                hint = draw_guide(preview_image,step)
+                hint = draw_guide(preview_image,step,plate if is_charuco() else None)
                 title = (f"{step+1}/{len(GUIDES)}  {GUIDES[step][0]}" if step < len(GUIDES)
                          else f"{step}枚取得")
                 guidance.set(f"{title}　｜　{hint}")
@@ -150,7 +166,7 @@ def setup(root):
             if not path.exists():
                 raise ValueError("このカメラは未校正です。撮影して校正値を保存してください。")
             Calibration.load(path).for_frame(size)
-            atomic_write(root/"settings/camera.json", lambda f:f.write(json.dumps({"id":active.key,"name":active.name}).encode()))
+            atomic_write(root/"settings/camera.json", lambda f:f.write(json.dumps({"id":active.key,"name":active.name,"board":"charuco" if is_charuco() else "chessboard"}).encode()))
             message.set(f"カメラ {active.name} を選択しました。追跡・配置学習の次回起動時に使用します。")
         except Exception as exc:
             failure("camera_select",exc)
@@ -177,22 +193,44 @@ def setup(root):
         if not ready():
             return
         gray = cv2.cvtColor(latest,cv2.COLOR_BGR2GRAY)
-        ok, corners = cv2.findChessboardCorners(gray,pattern)
-        if not ok:
-            message.set("全54交点を読み取れません。盤全体が映るようにしてください。")
-            return
-        corners = cv2.cornerSubPix(gray,corners,(11,11),(-1,-1),(3,30,.001))
-        if any(np.mean(np.linalg.norm(corners - old,axis=2)) < .02*min(size) for old in samples):
+        if is_charuco():
+            observation = plate.observe(gray)
+            if observation is None:
+                message.set("ChArUco交点が不足しています。盤を大きく、鮮明に映してください。")
+                return
+            objects, corners = observation
+            H, _ = cv2.findHomography(objects[:, :2], corners)
+            if H is None:
+                message.set("盤の向きを変えてください。")
+                return
+            boundary = cv2.perspectiveTransform(np.float32([[[0,0],[.108,0],[.108,.144],[0,.144]]]), H)[0]
+        else:
+            ok, corners = cv2.findChessboardCorners(gray,pattern)
+            if not ok:
+                message.set("全54交点を読み取れません。盤全体が映るようにしてください。")
+                return
+            corners = cv2.cornerSubPix(gray,corners,(11,11),(-1,-1),(3,30,.001))
+            boundary = corners.reshape(-1,2)
+        if any(np.mean(np.linalg.norm(boundary - old,axis=1)) < .02*min(size) for old in outlines):
             message.set("似た構図です。盤の位置・距離・傾きを変えてください。")
             return
-        samples.append(corners)
+        outlines.append(boundary)
+        samples.append(observation if is_charuco() else corners)
         message.set(f"{len(samples)} 枚取得。画面の中央・四隅で盤を前後左右に傾けて撮影してください。")
 
     def solve():
         if not ready():
             return
         try:
-            rms,K,dist = fit_chessboard(samples,size,pattern,.020)
+            if is_charuco():
+                if len(samples) < 5:
+                    raise ValueError("異なる構図を5枚以上撮影してください")
+                objects, pixels = zip(*samples)
+                rms,K,dist,_,_ = cv2.calibrateCamera(objects,pixels,size,None,None)
+                if not all(np.isfinite(v).all() for v in (rms,K,dist)):
+                    raise ValueError("校正に失敗しました。構図を変えてください。")
+            else:
+                rms,K,dist = fit_chessboard(samples,size,pattern,.020)
             event("calibration_fit", samples=len(samples), size=size, rms_px=float(rms))
             if not messagebox.askyesno("校正結果", f"カメラ {active.name}　{size[0]}×{size[1]}　{len(samples)}枚\n再投影 RMS：{rms:.3f} px\nこの結果を保存して使用しますか？"):
                 return
@@ -205,7 +243,10 @@ def setup(root):
 
     ttk.Button(frame,text="プレビューを開く",command=open_camera).grid(row=0,column=2)
     ttk.Button(frame,text="既存の校正で選択",command=select).grid(row=0,column=3)
-    ttk.Label(frame,text="校正用チェスボード：10×7マス（内部交点9×6）、1マス20 mm").grid(row=2,columnspan=4,pady=8)
+    ttk.Label(frame,text="校正ボード").grid(row=2,column=0)
+    boards = ttk.Combobox(frame,state="readonly",values=list(labels.values()),textvariable=board_choice,width=38)
+    boards.grid(row=2,column=1,columnspan=2,pady=8)
+    boards.bind("<<ComboboxSelected>>",change_board)
     ttk.Button(frame,text="この構図を撮影",command=sample).grid(row=3,column=1)
     ttk.Button(frame,text="校正・保存",command=solve).grid(row=3,column=2)
     ttk.Label(frame,textvariable=message,wraplength=640).grid(row=4,columnspan=4,pady=10)

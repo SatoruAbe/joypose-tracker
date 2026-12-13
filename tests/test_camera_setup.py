@@ -32,3 +32,13 @@ def test_known_intrinsics():
     rms, recovered, _ = fit_chessboard(corners,(1280,720),(9,6),.02)
     assert rms < .001
     np.testing.assert_allclose(recovered, K, atol=.05)
+
+def test_charuco_plate_rotation_and_occlusion():
+    from tracker.charuco_plate import CharucoPlate
+    plate = CharucoPlate()
+    image = plate.board.generateImage((480, 640))
+    image[:160] = 255
+    observed = plate.observe(cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE))
+    assert observed is not None
+    objects, pixels = observed
+    assert 6 <= len(objects) == len(pixels) < 35

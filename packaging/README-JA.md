@@ -36,3 +36,4 @@ WindowsのBluetooth画面で使用する純正Joy-Con（初代SwitchのL/R）を
 ## 不具合を報告するとき
 
 問題を再現してアプリを閉じ、同梱の Export-Diagnostics.cmd をダブルクリックしてください。デスクトップに JoyPose-Diagnostics-日時.zip ができます。内容を確認し、発生時刻と直前の操作を添えて担当者に送ってください。ログは各PCの %LOCALAPPDATA%\JoyPoseTracker\logs に保存されます。起動・終了、カメラやIMUの状態、追跡状態、エラーの種類を記録します。映像・音声は診断ZIPに含みません。EXEが起動処理に入る前の障害は記録できない場合があります。
+Camera-Setup.cmd の「校正ボード」でチェスボード（10×7マス、20 mm）または印刷済みChArUco（120×150 mm、ID 26〜49）を選択してください。ボードを替えると撮影枚数はリセットされます。
