@@ -13,6 +13,8 @@ from scipy.spatial.transform import Rotation
 
 from calibrate_headset_markers import relative_pose, summarize
 from tracker.diagnostics import failure
+from tracker.image_controls import apply_controls, load_controls, profile_path
+from tracker.devices import cameras
 from tracker.camera import capture
 from tracker.camera_setup import selected_camera, calibration_path
 from tracker.markers import Calibration, MarkerTracker
@@ -66,7 +68,9 @@ def learn(layout, reference, target, root):
         ok, frame = camera.read()
         if not ok:
             raise RuntimeError("カメラ画像を取得できません")
-        camera.set(cv2.CAP_PROP_GAIN, 255)
+        device = next((d for d in cameras() if d.index == source),None)
+        values = load_controls(root,device) if device and profile_path(root,device).exists() else {"gain":255}
+        apply_controls(camera, values)
         K, dist = cal.for_frame((frame.shape[1], frame.shape[0]))
         trackers = {i: MarkerTracker(K, dist, layout.edge(i), (i,), min_side_px=35) for i in (reference,target)}
         detector = trackers[target].detector

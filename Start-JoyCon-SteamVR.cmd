@@ -6,5 +6,5 @@ if not exist ".venv\Scripts\python.exe" (
   pause
   exit /b 1
 )
-".venv\Scripts\python.exe" marker_imu_tracker.py --steamvr --gain 255
+".venv\Scripts\python.exe" marker_imu_tracker.py --steamvr
 if errorlevel 1 pause

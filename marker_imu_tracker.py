@@ -21,6 +21,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from tracker.diagnostics import event
+from tracker.image_controls import apply_controls, load_controls, profile_path
+from tracker.devices import cameras as camera_devices
 from tracker.camera import capture
 from tracker.camera_setup import selected_camera, calibration_path, atomic_write
 from tracker.devices import joycon_profile, read_settings
@@ -76,11 +78,12 @@ class Detector:
 
 
 class Camera(threading.Thread):
-    def __init__(self, source, gain=None, vga=False, gain_only=None):
+    def __init__(self, source, gain=None, vga=False, gain_only=None, controls=None):
         super().__init__(daemon=True)
         self.source = source
         self.gain = gain
         self.vga = vga
+        self.controls = controls
         self.gain_only = gain_only
         self.settings = None
         self.stop = threading.Event()
@@ -107,6 +110,11 @@ class Camera(threading.Thread):
                                      height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
                                      marker_detection_only=self.vga)
                 print(f'CAMERA {self.settings}',flush=True)
+            elif self.controls is not None:
+                if not cap.read()[0]:
+                    raise RuntimeError("Camera returned no frame before image adjustment")
+                actual, rejected = apply_controls(cap,self.controls)
+                self.settings = dict(backend="msmf", image_controls=actual, rejected=rejected)
             elif self.gain_only is not None:
                 # Apply gain after the capture stream has started.
                 ok, _ = cap.read()
@@ -349,7 +357,7 @@ class Engine(threading.Thread):
             else:
                 from tracker.imu import Recorder
                 cal=Calibration.load(calibration_path(ROOT,self.args.source))
-                cam=Camera(self.args.source,self.args.short_exposure_gain,self.args.vga,self.args.gain);cam.start()
+                cam=Camera(self.args.source,self.args.short_exposure_gain,self.args.vga,self.args.gain,getattr(self.args,'image_controls',None));cam.start()
                 imu=Recorder(self.selected_joycons)
             if self.args.steamvr:
                 from tracker.steamvr import SteamVRPublisher
@@ -651,7 +659,7 @@ def main():
     p.add_argument('--replay',type=Path)
     p.add_argument('--redetect',action='store_true')
     p.add_argument('--position-only',action='store_true',help='Disable visual orientation correction (comparison)')
-    args=p.parse_args(['--steamvr','--gain','255'] if FROZEN and len(sys.argv)==1 else None)
+    args=p.parse_args(['--steamvr'] if FROZEN and len(sys.argv)==1 else None)
     event("mode", steamvr=args.steamvr, camera_setup=args.camera_setup, marker_layout=args.marker_layout,
           joycon_setup=args.joycon_setup, demo=args.demo, opencv=cv2.__version__)
     if args.camera_setup:
@@ -679,6 +687,15 @@ def main():
         args.selected_joycons = read_settings(joycon_file) if joycon_file.exists() else None
         if args.source is None:
             args.source = str(selected_camera(ROOT))
+        args.image_controls = None
+        if str(args.source).isdigit() and args.short_exposure_gain is None:
+            device = next((d for d in camera_devices() if d.index == int(args.source)),None)
+            if device and profile_path(ROOT,device).exists():
+                args.image_controls = load_controls(ROOT,device)
+                if args.gain is not None:
+                    args.image_controls["gain"] = args.gain
+            elif args.gain is None and (FROZEN and len(sys.argv)==1 or args.steamvr):
+                args.gain = 255
         if args.short_exposure_gain is not None and read_settings(camera_file).get("id"):
             p.error("The selected camera profile uses MSMF. DirectShow requires separate calibration.")
     if args.headset_recording and (args.no_headset or args.vga or args.demo or args.replay):

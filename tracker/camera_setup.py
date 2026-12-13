@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from .camera import capture, fit_chessboard
+from .image_controls import CONTROLS, apply_controls, load_controls, profile_path
 from .charuco_plate import CharucoPlate
 from .camera_guide import GUIDES, draw_guide
 from .diagnostics import event, failure
@@ -115,6 +116,40 @@ def setup(root):
         outlines.clear()
         guidance.set("")
 
+    panel = ttk.LabelFrame(frame, text="カメラ画質（空欄は指定なし、数値は機種依存）")
+    panel.grid(row=7, columnspan=4, sticky="ew")
+    entries = {}
+    readings = {}
+    for col,(key,(label,prop)) in enumerate(CONTROLS.items()):
+        entries[key] = tk.StringVar()
+        readings[key] = tk.StringVar()
+        ttk.Label(panel,text=label).grid(row=0,column=col)
+        ttk.Entry(panel,textvariable=entries[key],width=12).grid(row=1,column=col)
+        ttk.Label(panel,textvariable=readings[key]).grid(row=2,column=col)
+
+    def read_values():
+        for key,(_,prop) in CONTROLS.items():
+            readings[key].set(f"読取値 {camera.get(prop):g}")
+
+    def adjust(save=False):
+        if not ready():
+            return
+        try:
+            values = {k:float(v.get()) for k,v in entries.items() if v.get().strip()}
+            accepted, rejected = apply_controls(camera,values)
+            read_values()
+            if rejected:
+                message.set("設定を拒否した項目：" + "、".join(rejected) + "。値を変更するか空欄にしてください。")
+                return
+            if save:
+                atomic_write(profile_path(root,active),lambda f:f.write(json.dumps(accepted).encode()))
+            message.set("このカメラに保存しました。" if save else "映像と読取値を確認してください。")
+        except (ValueError,OSError,cv2.error) as exc:
+            message.set(str(exc))
+
+    ttk.Button(panel,text="映像で試す",command=adjust).grid(row=3,column=0,columnspan=2)
+    ttk.Button(panel,text="適用して保存",command=lambda:adjust(True)).grid(row=3,column=2,columnspan=2)
+
     def open_camera():
         nonlocal camera, active
         stop()
@@ -123,10 +158,18 @@ def setup(root):
                 raise ValueError("カメラを選択してください")
             device = by_key(cameras(),options[choice.get()].key)
             camera = capture(device.index)
+            saved = load_controls(root,device)
+            if not camera.read()[0]:
+                raise ValueError("カメラ画像を取得できません")
+            _, rejected = apply_controls(camera,saved)
+            for key, entry in entries.items():
+                entry.set(str(saved.get(key,"")))
+            read_values()
             active = device
             event("camera_preview", index=device.index)
-            message.set(f"{device.name}：映像を確認してください。")
+            message.set("未対応：" + "、".join(rejected) if rejected else f"{device.name}：映像を確認してください。")
         except Exception as exc:
+            stop()
             failure("camera_open",exc)
             message.set(str(exc))
 
