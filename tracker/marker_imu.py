@@ -107,7 +107,8 @@ def translation_from_points(corners, body_points, R, K, dist, max_error_px=3.):
     return fit.x, error
 
 
-def cube_pose(detections, config, K, dist, prior=None, allow_single=False, max_single_angle=25):
+def cube_pose(detections, config, K, dist, prior=None, allow_single=False, max_single_angle=25,
+              independent_multi=False):
     """Joint visible corners; gyro prior disambiguates single-plane solutions."""
     specs=[s for s in config['markers'] if s['id'] in detections]
     if not specs:return None
@@ -115,6 +116,8 @@ def cube_pose(detections, config, K, dist, prior=None, allow_single=False, max_s
     image=np.vstack([detections[s['id']] for s in specs]).astype(float)
     normals=np.array([np.array(s['rotation'])[:,2] for s in specs])
     multi=any(abs(a@b)<.5 for a in normals for b in normals)
+    if multi and independent_multi:
+        prior = None  # A recovery observation must not be chosen by the drifted gyro.
     if prior is None and not multi and not allow_single:return None
     candidates=[]
     for s in specs:
@@ -290,12 +293,21 @@ class BodyFusion:
             self.R = Rotation.from_rotvec(correction).as_matrix() @ self.R
         self.history.append((timestamp, self.R.copy()))
 
-    def rotation_at(self, timestamp):
-        eligible = [(t,r) for t,r in self.history if t <= timestamp]
-        if not eligible:
-            return None
-        t, r = eligible[-1]
-        return r if timestamp-t <= .1 else None
+    def rotation_at(self, timestamp, *, require_bracket=False):
+        # Exposure usually falls between two IMU samples already in memory.
+        # Interpolate on SO(3); do not wait for a future packet or bridge a gap.
+        later = None
+        for t, R in reversed(self.history):
+            if t <= timestamp:
+                if timestamp-t > .1:
+                    return None
+                if t < timestamp and later is not None and later[0]-t <= .03:
+                    fraction = (timestamp-t) / (later[0]-t)
+                    increment = Rotation.from_matrix(R.T @ later[1]).as_rotvec()
+                    return R @ Rotation.from_rotvec(fraction*increment).as_matrix()
+                return None if require_bracket and t != timestamp else R
+            later = t, R
+        return None
 
     def observe(self, corners, timestamp, K, dist):
         rotation = self.rotation_at(timestamp)

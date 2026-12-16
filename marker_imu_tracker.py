@@ -507,7 +507,9 @@ class Engine(threading.Thread):
                               headset_visible=item["headset_pose"] is not None, alignment=item.get("alignment"),
                               udp_sent=bool(sent) if publisher else None, recording=self.session is not None,
                               hands={s:dict(state=p["state"], imu_live=bool(p["imu_live"]),
-                                            rotation_valid=bool(p["rotation_valid"]), position_valid=bool(p["position_valid"]))
+                                            rotation_valid=bool(p["rotation_valid"]), position_valid=bool(p["position_valid"]),
+                                            imu_image_gap_deg=p["visual_rotation_deg"],
+                                            imu_resync_count=p.get("resync_count",0))
                                      for s,p in item["poses"].items()})
                         last_diagnostic=now
                     try:self.latest.get_nowait()
@@ -579,6 +581,11 @@ def draw(item):
         elif pose['position'] is not None:lines += ['Cube mm: '+np.array2string(pose['position']*1000,precision=1)]
         if pose['R'] is not None:
             q=Rotation.from_matrix(pose['R']).as_quat();lines+=['q xyzw: '+' '.join(f'{v:+.3f}' for v in q)]
+        if 'resync_count' in pose:
+            gap = pose['visual_rotation_deg']
+            angle = '--' if gap is None else f'{gap:.1f}deg'
+            attempt = ' (checking)' if pose['resync_pending'] else ''
+            lines += [f"IMU/image gap {angle} | resync {pose['resync_count']}{attempt}"]
         if pose['error_px'] is not None:lines += [f'Reprojection {pose["error_px"]:.2f}px | age {pose["visual_age_s"]:.2f}s']
         lines += ['']
     lines += ['640x480: marker detection + raw IMU' if item.get('detection_only') else

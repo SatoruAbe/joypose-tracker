@@ -10,9 +10,9 @@ from .markers import pose_candidates
 
 class MotionFilter:
     """Constant velocity Kalman update shared by three independent axes."""
-    def __init__(self):
+    def __init__(self, position_std, velocity_std):
         self.velocity = np.zeros(3)
-        self.covariance = np.diag([1., 25.])
+        self.covariance = np.diag([position_std**2, velocity_std**2])
 
     def correct(self, residual, dt, measurement_std, acceleration_std):
         transition = np.array([[1., dt], [0., 1.]])
@@ -52,9 +52,15 @@ class HeadsetTracker:
         self.config = dict(marker_side_m=size, markers=markers)
         self.previous = None
         self.display = None
-        self.translation_filter = MotionFilter()
-        self.depth_filter = MotionFilter()
-        self.rotation_filter = MotionFilter()
+        self.display_ids = ()
+        self.reset_filters()
+
+    def reset_filters(self):
+        # Position in metres, orientation in radians. Don't start with an
+        # unbounded velocity on the second observation.
+        self.translation_filter = MotionFilter(.006,.13)
+        self.depth_filter = MotionFilter(.015,.20)
+        self.rotation_filter = MotionFilter(np.deg2rad(2.5),np.deg2rad(45.))
 
     def single_pose(self, marker_id, corners, K, dist, recent):
         spec = self.config['markers'][marker_id - 1]
@@ -88,7 +94,7 @@ class HeadsetTracker:
                 ranked.append((score, R, position, error))
         return min(ranked, key=lambda p: p[0])[1:] if ranked else None
 
-    def smooth_display(self, timestamp, R, position, side_only):
+    def smooth_display(self, timestamp, R, position, ids, multi, error):
         """Predict position and rotation, then correct using marker visibility."""
         if self.display is not None:
             previous_time, previous_R, previous_position = self.display
@@ -102,16 +108,32 @@ class HeadsetTracker:
                 predicted_R = Rotation.from_rotvec(dt * angular.velocity).as_matrix() @ previous_R
                 delta = Rotation.from_matrix(R @ predicted_R.T).as_rotvec()
                 residual = position - predicted_position
-                xy = linear.correct(residual, dt, .007 if side_only else .004, .9)
-                z = depth.correct(residual, dt, .022 if side_only else .008, .9)
-                position = predicted_position + np.r_[xy[:2], z[2]]
-                correction = angular.correct(delta, dt, np.deg2rad(6 if side_only else 2), 6.6)
+                if multi:
+                    xy_std, z_std, angle_std = .004, .009, 1.75
+                elif ids == (1,):
+                    xy_std, z_std, angle_std = .006, .016, 4.5
+                else:
+                    xy_std, z_std, angle_std = .009, .025, 7.0
+                quality = 1.+.35*max(error-.6,0.)
+                if not multi and self.display_ids and not set(ids).intersection(self.display_ids):
+                    # Don't turn a calibration difference into a one-frame flick.
+                    quality *= 1.65
+                xy = linear.correct(residual,dt,xy_std*quality,1.25)
+                z = depth.correct(residual,dt,z_std*quality,1.45)
+                position = predicted_position + np.r_[xy[:2],z[2]]
+                if not multi:
+                    angle = np.linalg.norm(delta)
+                    delta *= min(1.,np.deg2rad(13.)/max(angle,1e-9))
+                # Reduce process noise when still; turn it back up when the
+                # filtered angular velocity indicates a sustained turn.
+                motion = np.clip((np.linalg.norm(angular.velocity)-.45)/1.0,0.,1.)
+                acceleration_std = 3.6 + 9.0*motion
+                correction = angular.correct(delta,dt,np.deg2rad(angle_std*quality),acceleration_std)
                 R = Rotation.from_rotvec(correction).as_matrix() @ predicted_R
             else:
-                self.translation_filter = MotionFilter()
-                self.depth_filter = MotionFilter()
-                self.rotation_filter = MotionFilter()
-        self.display = (timestamp, R, position)
+                self.reset_filters()
+        self.display = (timestamp,R,position)
+        self.display_ids = ids
         return R, position
 
     def observe(self, detections, timestamp, K, dist):
@@ -120,17 +142,20 @@ class HeadsetTracker:
         if self.previous and 0 < timestamp-self.previous[0] < .2:
             before, R, position = self.previous
             recent = (R, position, timestamp-before)
+        multi = False
         if len(visible) == 1:
             marker_id, corners = next(iter(visible.items()))
             result = self.single_pose(marker_id, corners, K, dist, recent)
         else:
             joint = cube_pose(visible, self.config, K, dist, recent[0] if recent else None)
             result = joint[:3] if joint is not None else None
+            multi = bool(joint and joint[3])
         if result is None:
             return None
         R, position, error = result
         if position[2] <= .01:
             return None
         self.previous = (timestamp, R, position)
-        R, position = self.smooth_display(timestamp, R, position, set(visible) in ({2}, {3}))
-        return dict(R=R, position=position, error_px=error, ids=sorted(visible))
+        ids = tuple(sorted(visible))
+        R, position = self.smooth_display(timestamp,R,position,ids,multi,error)
+        return dict(R=R,position=position,error_px=error,ids=list(ids),multi=multi)

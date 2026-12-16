@@ -56,16 +56,24 @@ class RoomAlignment:
     def update_anchor(self, head, hmd, timestamp):
         # iVRy may track only orientation. Keep the hands relative to the
         # current optical eye centre when the wearer changes position.
-        rotation, _ = self.transform
+        rotation, previous_offset = self.transform
         eye = np.asarray(head["position"]).reshape(3) - .075 * head["R"][:, 2]
         offset = hmd[:, 3] - rotation @ eye
         if self.anchor_samples and timestamp - self.anchor_samples[-1][0] > .2:
             self.anchor_samples.clear()
-        self.anchor_samples.append((timestamp, offset))
+        if self.anchor_samples and timestamp <= self.anchor_samples[-1][0]:
+            return
+        self.anchor_samples.append((timestamp,offset))
         self.anchor_samples = self.anchor_samples[-3:]
         if len(self.anchor_samples) == 3:
-            self.transform = rotation, np.median([p for _, p in self.anchor_samples], axis=0)
-
+            target = np.median([p for _,p in self.anchor_samples],axis=0)
+            residual = target-previous_offset
+            dt = timestamp-self.anchor_samples[-2][0]
+            tau = .09 if head.get('multi') or 1 in head.get('ids',()) else .14
+            # Damp small shifts shared by both hands. Still follow a large
+            # relocation once it has support from the three-frame median.
+            gain = 1. if np.linalg.norm(residual) > .05 else -np.expm1(-dt/tau)
+            self.transform = rotation, previous_offset+gain*residual
 
     def add_sample(self, head, hmd, timestamp):
         marker_r = head["R"]
